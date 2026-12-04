@@ -312,7 +312,7 @@ jobs:
           RAVEN_LLM_PROVIDER: mock
           DATABASE_URL: postgresql+asyncpg://raven:raven@localhost:5432/raven_test
           REDIS_URL: redis://localhost:6379/0
-        run: pytest tests/e2e/ -v --cov-report=xml:coverage-e2e.xml --cov-fail-under=0
+        run: pytest tests/e2e/ -v --cov-fail-under=0
 
       # The simple-elf/allure-report-action image build is broken upstream (issue #72),
       # and GitHub Pages is not enabled for this repo, so the report had nowhere to go.
@@ -323,13 +323,11 @@ jobs:
           name: allure-results
           path: allure-results
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage-e2e.xml
-          fail_ci_if_error: true
-          verbose: true
+      # No coverage upload: the removed step passed secrets.CODECOV_TOKEN, which this repo never had
+      # (`gh api repos/ssrjkk/raven/actions/secrets` is empty), so Codecov answered 400 "Token required
+      # - not valid tokenless upload" and `fail_ci_if_error: true` reddened every E2E run (four in a
+      # row on main) while "Run E2E tests" itself was green. Nothing else reads the report: no
+      # CODECOV_TOKEN, no codecov.yml, no badge.
 
   security:
     name: Security scan

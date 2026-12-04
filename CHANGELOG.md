@@ -61,6 +61,7 @@ asks: the changelog is not a fix log.
 - `ravencode web` and its `--port 0` option: the server behind them served no static files, and the option never opened a random port
 - Dead code with zero callers: `raven/channels/registry.py`, the `packages/` TypeScript tree, the `extension/extension.js` prototype, a duplicate root `raven.spec`, the legacy requirements files, six unused community workflows, and the landing's video-frame pipeline whose frames were never generated
 - Dead README tails, the drifted shields.io badge row, and `.gitignore` entries for directories that no longer exist
+- The `Upload coverage to Codecov` step in the E2E job. It sent `secrets.CODECOV_TOKEN`, which this repository never had, so Codecov answered `400 Token required - not valid tokenless upload` and `fail_ci_if_error: true` turned the job red in all four main runs where it executed (`fe8c04a`, `e201e2d`, `d2f7d0c`, `cf86515`) while `Run E2E tests` was green in each of them. No badge, no `codecov.yml` and no test reads that report, and `--cov-report=xml:coverage-e2e.xml` — the flag written for this one consumer — went with it
 
 ## [0.4.8] - 2026-09-22
 
