@@ -96,6 +96,7 @@ class SecurityAudit:
         self._check_rate_limiting()
         self._check_channel_allowlist()
         self._check_sandbox_mode()
+        self._check_sandbox_backend()
         self._check_workspace_path()
         self._check_pii_redaction()
         self._check_audit_chain()
@@ -228,6 +229,20 @@ class SecurityAudit:
             c.ok("SANDBOX_MODE=main — all agents in sandbox")
         elif settings.sandbox_mode == "all":
             c.ok("SANDBOX_MODE=all — full sandbox isolation")
+
+    def _check_sandbox_backend(self) -> None:
+        # `sandbox_mode` decides *which agents* are sandboxed; `sandbox_backend` decides *what a sandbox
+        # is*, and it is the one `get_sandbox_config()` in `raven/core/sandbox.py` reads. Measured before
+        # this check existed: SANDBOX_MODE=all with SANDBOX_BACKEND=none passed the audit while submitted
+        # code ran in the gateway process, because the only check consulted the mode.
+        c = self._add("sandbox_backend", "Execution backend is a separate process", "medium")
+        if settings.sandbox_backend == "none":
+            c.fail(
+                "SANDBOX_BACKEND=none — code runs in this process, whatever SANDBOX_MODE says",
+                fix_hint="Set SANDBOX_BACKEND=subprocess (or docker) for real isolation",
+            )
+        else:
+            c.ok(f"SANDBOX_BACKEND={settings.sandbox_backend} — execution is isolated from the gateway")
 
     def _check_workspace_path(self):
         c = self._add("workspace_path", "Workspace path is isolated", "low")
