@@ -202,9 +202,10 @@ class Sandbox:
             restricted_globals: dict[str, object] = {"__builtins__": safe_builtins}
             try:
                 with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-                    exec(
-                        code, restricted_globals
-                    )  # the sandbox executes submitted code by design: separate process, restricted builtins, network policy  # nosec B102
+                    # This branch is SANDBOX_BACKEND=none: it runs in-process, on a thread. What stands in
+                    # front of the code is the AST gate above and a builtins blacklist — not a separate
+                    # process and not a network policy, whatever the caller's SANDBOX_MODE says.
+                    exec(code, restricted_globals)  # nosec B102
                 result = stdout_capture.getvalue()
                 stderr_val = stderr_capture.getvalue()
                 if stderr_val.strip():
