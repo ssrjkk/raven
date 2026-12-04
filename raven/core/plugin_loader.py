@@ -16,12 +16,47 @@ from typing import Any
 from loguru import logger
 
 from raven.core.models import PluginTool
+from raven.core.security.code_sandbox import CodeIssue, plugin_source_issues
 from raven.plugins.manifest import PluginManifest
 
 try:
     _RAVEN_VERSION = importlib.metadata.version("raven-agent")
 except importlib.metadata.PackageNotFoundError:
     _RAVEN_VERSION = "0.0.0"
+
+
+class PluginRejectedError(RuntimeError):
+    """A user plugin the gate will not run, naming the constructs it objected to.
+
+    Raised before the child is spawned: an operator who writes `self.__dict__` in a plugin should read
+    one line naming that construct, not watch a worker start, answer nothing, and disappear from the
+    tool surface.
+    """
+
+    def __init__(self, plugin_file: Path, findings: list[CodeIssue]) -> None:
+        self.plugin_file = plugin_file
+        self.findings = findings
+        shown = findings[:5]
+        head = "; ".join(f"line {f.line}: {f.message}" for f in shown)
+        more = "" if len(findings) <= 5 else f" (+{len(findings) - 5} more)"
+        # Named by directory, not by `plugin.py`: every user plugin is called plugin.py, and the operator
+        # is looking for the folder they wrote.
+        super().__init__(f"plugin {plugin_file.parent.name} rejected by the sandbox gate: {head}{more}")
+
+
+def _gated_plugin_source(plugin_file: Path) -> str:
+    """The plugin's bytes, checked, ready to ship to the worker.
+
+    The gate runs here and the source travels over the pipe because the worker is a separate
+    interpreter that reads whatever the path holds when it reads it. Checking one and running the other
+    would make the check a snapshot of a file that had already moved.
+    """
+    source = plugin_file.read_text(encoding="utf-8")
+    findings = plugin_source_issues(source)
+    if findings:
+        raise PluginRejectedError(plugin_file, findings)
+    return source
+
 
 # ---------------------------------------------------------------------------
 # Worker pool for untrusted plugins
@@ -138,15 +173,29 @@ class WorkerProcess:
             line = await asyncio.wait_for(stdout.readline(), timeout=timeout)
             if not line:
                 raise RuntimeError("worker closed connection")
-            msg = json.loads(line.decode("utf-8"))
-            if msg.get("type") == "capability":
-                result = await _handle_capability_from_worker(msg)
-                resp: dict[str, Any] = {"type": "capability_response", "id": msg.get("id", ""), "result": result}
+            text = line.decode("utf-8").strip()
+            if not text:
+                continue
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                # Anything the worker writes outside the protocol belongs to the operator's log, not to
+                # this command. The worker keeps its own stdout bound to the pipe and sends plugin output
+                # to stderr, so this is the backstop rather than the mechanism: a child that did emit a
+                # stray line used to end the call with a JSONDecodeError the model never saw.
+                logger.warning("[plugin] ignoring non-protocol line from {}: {}", self._plugin_path.name, text[:200])
+                continue
+            if not isinstance(parsed, dict):
+                logger.warning("[plugin] ignoring non-object reply from {}: {}", self._plugin_path.name, text[:200])
+                continue
+            reply: dict[str, Any] = parsed
+            if reply.get("type") == "capability":
+                result = await _handle_capability_from_worker(reply)
+                resp: dict[str, Any] = {"type": "capability_response", "id": reply.get("id", ""), "result": result}
                 stdin.write((json.dumps(resp) + "\n").encode("utf-8"))
                 await stdin.drain()
             else:
-                result_msg: dict[str, Any] = msg
-                return result_msg
+                return reply
 
     async def stop(self) -> None:
         """Terminate the child, reaping it only when this loop owns it.
@@ -228,10 +277,22 @@ async def register_untrusted_plugin(plugin_dir: Path, register_timeout: float = 
 
     Takes the directory, not `plugin.py`: the path is joined here, and a caller that passed the file
     would be told there is no plugin inside it — which is exactly how the loader read for years.
+
+    The gate runs before the child starts, and the source it checked is what the child executes. A
+    plugin the gate refuses is logged and skipped like any other broken plugin, but the reason names the
+    construct on the line that has it.
     """
     plugin_file = plugin_dir / "plugin.py"
     if not plugin_file.exists():
         logger.warning("No plugin.py in {}", plugin_dir)
+        return None
+    try:
+        source = _gated_plugin_source(plugin_file)
+    except PluginRejectedError as exc:
+        logger.error("{}", exc)
+        return None
+    except OSError as exc:
+        logger.error("Plugin {} could not be read: {}", plugin_dir.name, exc)
         return None
     worker = WorkerProcess(plugin_file)
     previous = _WORKER_POOL.get(str(plugin_file))
@@ -240,6 +301,7 @@ async def register_untrusted_plugin(plugin_dir: Path, register_timeout: float = 
             {
                 "type": "register",
                 "path": str(plugin_file),
+                "source": source,
                 "register_timeout": register_timeout,
             },
             timeout=register_timeout + 2.0,
@@ -267,10 +329,14 @@ async def call_untrusted_tool(plugin_file: str, tool_name: str, args: dict[str, 
     if not worker:
         msg = f"Plugin not registered: {plugin_file}"
         raise RuntimeError(msg)
+    # Re-read and re-gate on every call: a plugin file is operator-editable, and a tool that passed the
+    # gate at registration must not run bytes that were never checked.
+    source = _gated_plugin_source(Path(plugin_file))
     resp = await worker.send_command(
         {
             "type": "call_tool",
             "path": plugin_file,
+            "source": source,
             "tool": tool_name,
             "args": args,
             "tool_timeout": timeout,

@@ -146,24 +146,35 @@ def register(ctx=None) -> Plugin:
   through the same checks as the built-in tools: `safe_http` validates the URL against the SSRF rules and
   serves only `GET` and `POST`, and the two file calls go through the workspace-containment path. `ctx`
   is `None` when a plugin is loaded in-process instead of sandboxed.
-- **What the sandbox refuses.** Only these modules import: `__future__`, `base64`, `binascii`,
-  `collections`, `dataclasses`, `datetime`, `decimal`, `enum`, `functools`, `hashlib`, `hmac`,
-  `itertools`, `json`, `math`, `ravencode.runtime.plugins`, `re`, `statistics`, `string`, `textwrap`,
-  `time`, `typing`, `unicodedata`, `uuid`, `urllib.parse`, `zoneinfo`. Relative imports are blocked
-  outright. Builtins are an allowlist: `open`, `exec`, `eval`, `compile`, `input` and `getattr` are
-  absent, and `__import__` exists only to enforce the module list above — which is also why the plugin
-  can name `Plugin`. `from ravencode.runtime.plugins import Plugin` gives you a stand-in class defined
-  inside the worker, not the host module: the host module's namespace held `Path` and `asyncio`, and
-  `Plugin.__init__.__globals__` was a route to them.
-- **What the boundary is, exactly.** It stops a plugin that reaches for a socket, a file or a process
-  by accident, and it routes every deliberate one through a host-side check the operator can read. It is
-  not a hostile-code container: no builtins allowlist stops an interpreter that walks
-  `object.__subclasses__()`, so the child is also built to hold nothing worth taking. It starts with 15
-  environment variables instead of the parent's 107 and none named like a credential, and the Raven
-  checkout is kept off its `PYTHONPATH`, so there is no `raven` package to import for the settings the
-  `.env` file backs. A plugin that escapes the sandbox still lands in a process holding no secrets of
-  its own; it can then only do what the account it runs under can already do. Treat a third-party plugin
-  as software you are installing, and read it first.
+- **What the sandbox refuses.** The plugin's source is walked before it runs: a name that reaches the
+  interpreter's own object graph (`__class__`, `__subclasses__`, `__globals__`, `__dict__`,
+  `__builtins__`, `__traceback__`), the same names written as string literals, and the builtins that
+  would resolve them (`getattr`, `vars`, `dir`, `globals`, `locals`, `open`, `eval`, `exec`, `compile`)
+  are all refused with the line they appear on. A plugin may still define `__init__` on its own class —
+  naming a method grants nothing; reading it off someone else's object does.
+  Only these modules import: `__future__`, `base64`, `binascii`, `collections`, `dataclasses`,
+  `datetime`, `decimal`, `enum`, `functools`, `hashlib`, `hmac`, `itertools`, `json`, `math`,
+  `ravencode.runtime.plugins`, `re`, `statistics`, `string`, `textwrap`, `time`, `typing`,
+  `unicodedata`, `uuid`, `urllib.parse`, `zoneinfo`. Relative imports are blocked outright. Builtins are
+  an allowlist on top of that, and `__import__` exists only to enforce the module list — which is also
+  why the plugin can name `Plugin`. `from ravencode.runtime.plugins import Plugin` gives you a
+  stand-in class defined inside the worker, not the host module: the host module's namespace held `Path`
+  and `asyncio`, and `Plugin.__init__.__globals__` was a route to them.
+- **What the boundary is, exactly.** The gate and the allowlist stop a plugin that reaches for a
+  socket, a file or a process — by accident or by the known introspection recipes. They are a check on
+  the plugin's *source*, which means they hold for the file Raven loads and are not the same thing as an
+  OS sandbox: the child interpreter still runs with the privileges of the account that started Raven.
+  That is why the child is also built to hold nothing worth taking. It starts with `_WORKER_ENV_KEYS` —
+  the 18 variables an interpreter needs, none named like a credential — rather than the parent's whole
+  environment, and the Raven checkout is kept off its `PYTHONPATH`, so there is no `raven` package to
+  import for the settings the `.env` file backs. The bytes it executes are the bytes the host gated — the
+  worker never re-reads `plugin.py` — and a plugin cannot write on the protocol pipe: `print` goes to the
+  child's stderr, where the operator sees it, and the worker's own replies stay the only lines the host
+  parses.
+  Measured before this gate, the walk was three lines long: `().__class__.__bases__[0].__subclasses__()`
+  returned 423 classes, 135 of them exposed the real `__builtins__` through `__init__.__globals__`, and
+  through one of them a plugin read a file outside every workspace and ran `whoami`. Treat a third-party
+  plugin as software you are installing, and read it first.
 - **`register()` gets 2 seconds.** A plugin whose `register()` blocks or raises is logged and skipped;
   the agent still starts, without that plugin.
 

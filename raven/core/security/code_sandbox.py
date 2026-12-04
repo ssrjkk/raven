@@ -266,3 +266,102 @@ def validate_python_code(code: str) -> str | None:
     """
     findings = python_code_issues(code)
     return findings[0].message if findings else None
+
+
+# --- the user-plugin gate -------------------------------------------------------------------------
+#
+# `validate_python_code` guards code the model writes for one tool call: it may deny `type`, deny
+# `asyncio`, and generally treat the source as throwaway. A user plugin is different code with
+# different needs — it declares a class, annotates with `typing`, awaits `ctx.safe_http` — so it gets
+# its own walk over the one thing the builtins allowlist cannot express: a name that reaches the
+# interpreter's own object graph.
+#
+# Measured on the tree before this gate: `restricted __builtins__` was the whole sandbox, and three
+# lines got past it in the real worker — `().__class__.__bases__[0].__subclasses__()` returned 423
+# classes, 135 of them carried an `__init__.__globals__` holding the real `__builtins__`, and through
+# one of those the plugin read a file outside every workspace and ran `whoami`, which answered with
+# the operator's own account name.
+
+
+PLUGIN_GATE_BUILTINS = frozenset(
+    {
+        "breakpoint",
+        "compile",
+        "delattr",
+        "dir",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "locals",
+        "memoryview",
+        "open",
+        "setattr",
+        "vars",
+    }
+)
+
+PLUGIN_GATE_DUNDERS = frozenset({"__init__"})
+"""The one dunder a plugin may name: calling a base constructor is ordinary code.
+
+`__init__` alone hands nothing back — reaching what it points at needs `__globals__`, `__code__` or
+`__dict__`, and every one of those stays denied.
+"""
+
+
+def _is_dunder(token: str) -> bool:
+    return len(token) > 4 and token.startswith("__") and token.endswith("__")
+
+
+def _plugin_node_findings(node: ast.AST) -> list[CodeIssue]:
+    findings: list[CodeIssue] = []
+    line = getattr(node, "lineno", 0)
+
+    def add(message: str) -> None:
+        findings.append(CodeIssue(line=line, message=message))
+
+    if isinstance(node, ast.Attribute) and _is_dunder(node.attr) and node.attr not in PLUGIN_GATE_DUNDERS:
+        add(f"dunder attribute '{node.attr}' is not allowed in plugin source")
+    if isinstance(node, ast.Name) and _is_dunder(node.id) and node.id not in PLUGIN_GATE_DUNDERS:
+        add(f"name '{node.id}' is not allowed in plugin source")
+    if isinstance(node, ast.Name) and node.id in PLUGIN_GATE_BUILTINS:
+        add(f"use of '{node.id}' is not allowed in plugin source")
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and _is_dunder(node.value)
+        and node.value not in PLUGIN_GATE_DUNDERS
+    ):
+        add(f"dunder string literal '{node.value}' is not allowed in plugin source")
+    return findings
+
+
+def plugin_source_issues(source: str) -> list[CodeIssue]:
+    """Every refusal this plugin source would earn from the gate, in line order.
+
+    The walk covers reads only: `def __init__` or `def __repr__` in a plugin's own class names a method
+    the interpreter may call, and grants nothing, so it is not a finding. What is denied is the ability
+    to *reach* a dunder — by attribute, by name, or as the string a lookup would use.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        return [CodeIssue(line=e.lineno or 1, message=f"Syntax Error: {e}")]
+    findings: list[CodeIssue] = []
+    for node in ast.walk(tree):
+        findings.extend(_plugin_node_findings(node))
+    # `ast.walk` is breadth-first, so a nested chain reports its outer attribute before its inner one and
+    # two findings on one statement can come back in either order. Sorting by line makes the first
+    # refusal the one nearest the top of the file, which is what the operator reads.
+    return sorted(findings, key=lambda issue: issue.line)
+
+
+def validate_plugin_source(source: str) -> str | None:
+    """Return a denial message when a user plugin may not be executed, None otherwise.
+
+    Called by the host before the plugin's bytes go anywhere near a child interpreter, and the same
+    bytes the host checked are the bytes the worker runs: the worker never reads `plugin.py` itself, so
+    there is no window in which a file edited after the check is what actually executes.
+    """
+    findings = plugin_source_issues(source)
+    return findings[0].message if findings else None
