@@ -6,10 +6,16 @@ import inspect
 import json
 import sys
 import threading
+from contextlib import contextmanager
 from types import ModuleType
 from typing import Any
 
 from loguru import logger
+
+# The one stream the protocol is allowed to use. Bound here, at import, before any plugin has run: a
+# plugin that rebinds `sys.stdout` — or that simply prints — cannot forge a reply or break the framing
+# of a real one, because the worker writes its own lines to this object.
+_PROTOCOL_STREAM = sys.stdout
 
 _BUILTINS_ALLOWLIST = frozenset(
     {
@@ -120,7 +126,8 @@ _REAL_IMPORT = builtins.__import__
 # module: `Plugin.__init__.__globals__` is the host module's namespace, and that one attribute gave a
 # plugin `Path`, `asyncio` and `logger` — measured on the tree, a 10-line plugin read
 # `data/web_secret_key` through it without importing anything. Here the class is exec'd into a
-# namespace this file builds, so the only names reachable from it are the restricted builtins.
+# namespace this file builds, so the host's names are not in it; the names that are in it reach the
+# interpreter's own object graph, which is why the source is gated before it is ever run here.
 _PLUGIN_API_SOURCE = '''
 class Plugin:
     """What `register()` returns: a name, a version and the tools this plugin publishes."""
@@ -181,11 +188,17 @@ def _guarded_import(
 
 
 # Per-plugin restricted builtins namespace. Injected into each plugin module's
-# __builtins__ (NOT the process-global builtins) so untrusted plugin code cannot
-# reach open()/exec/eval/getattr etc. while leaving the worker's own
-# runtime completely intact. Mutating the global builtins module here would
-# corrupt the worker's own lazy imports (importlib.util, pathlib, ...).
+# __builtins__ (NOT the process-global builtins) so the names a plugin can resolve are the ones on
+# the list above, while the worker's own runtime stays intact. Mutating the global builtins module
+# here would corrupt the worker's own lazy imports (importlib.util, pathlib, ...).
 # `__import__` is present but guarded, because with no import at all a plugin cannot name Plugin.
+#
+# This is a smaller vocabulary, not a wall: a restricted dict of names does not stop an interpreter
+# from walking its own object graph, and until this wave it did not have to — measured in this very
+# worker, `().__class__.__bases__[0].__subclasses__()` reached 135 classes whose `__init__.__globals__`
+# held the real `__builtins__`, and through one of them a plugin read a file outside every workspace and
+# ran `whoami`. What stops that walk is the source gate in `raven/core/security/code_sandbox.py`, which
+# the host runs over the bytes before it sends them here. See SECURITY.md for the boundary as it is.
 def _restricted_builtins() -> dict[str, Any]:
     try:
         import builtins as _b
@@ -199,6 +212,41 @@ def _restricted_builtins() -> dict[str, Any]:
 
 def _apply_module_sandbox(mod: Any) -> None:
     mod.__dict__["__builtins__"] = _restricted_builtins()
+
+
+@contextmanager
+def _off_protocol_streams() -> Any:
+    """Send anything the plugin writes to stderr while it runs, so stdout stays the protocol.
+
+    `print` is on the builtins allowlist — a weather plugin debugging its own payload should not have to
+    ask permission — and until now it wrote straight onto the JSON-RPC pipe. Measured: one top-level
+    `print("hello from a plugin")` made the host's `json.loads` raise `JSONDecodeError` on registration,
+    and a plugin that printed a plausible `{"type": ...}` line answered the host itself.
+    """
+    previous = sys.stdout
+    sys.stdout = sys.stderr
+    try:
+        yield
+    finally:
+        sys.stdout = previous
+
+
+def _load_plugin_module(name: str, path: str, source: str) -> ModuleType:
+    """Build a module out of the exact bytes the host validated, under a sandboxed namespace.
+
+    The source arrives over the pipe instead of being read from `path` here: the gate runs over what the
+    operator has on disk, and re-reading the file in the child would let an edit land between the check
+    and the `exec`. `importlib` is not used for the same reason — a loader would be a second, unchecked
+    route to the file.
+    """
+    mod = ModuleType(name)
+    mod.__dict__["__file__"] = path
+    _apply_module_sandbox(mod)
+    with _off_protocol_streams():
+        exec(
+            compile(source, path, "exec"), mod.__dict__
+        )  # plugin source already passed the host's gate; the worker runs those bytes, not the file  # nosec B102
+    return mod
 
 
 _cap_futures: dict[str, asyncio.Future[Any]] = {}
@@ -215,7 +263,7 @@ class PluginContext:
         cid = f"cap_{id(fut)}"
         _cap_futures[cid] = fut
         try:
-            sys.stdout.write(
+            _PROTOCOL_STREAM.write(
                 json.dumps(
                     {
                         "type": "capability",
@@ -227,7 +275,7 @@ class PluginContext:
                 )
                 + "\n"
             )
-            sys.stdout.flush()
+            _PROTOCOL_STREAM.flush()
             return await asyncio.wait_for(fut, timeout=60.0)
         finally:
             _cap_futures.pop(cid, None)
@@ -295,19 +343,23 @@ def _start_command(loop: asyncio.AbstractEventLoop, cmd: dict[str, Any]) -> None
 
 
 async def _handle_command(cmd: dict[str, Any]) -> None:
-    try:
-        ctype = cmd.get("type")
-        if ctype == "register":
-            resp = await _do_register(cmd)
-        elif ctype == "call_tool":
-            resp = await _do_call_tool(cmd)
-        else:
-            resp = {"type": "error", "error": f"unknown command: {ctype}"}
-    except Exception as e:
-        logger.debug("[plugin_worker] command handler error: {}", e)
-        resp = {"type": "error", "error": str(e)}
-    sys.stdout.write(json.dumps(resp) + "\n")
-    sys.stdout.flush()
+    # Everything a plugin runs happens inside this block, so anything it writes to stdout lands on the
+    # child's stderr. The reply below is written to the stream bound at import, which the plugin cannot
+    # reach: without that split a plugin's own `print` was read as the worker's answer.
+    with _off_protocol_streams():
+        try:
+            ctype = cmd.get("type")
+            if ctype == "register":
+                resp = await _do_register(cmd)
+            elif ctype == "call_tool":
+                resp = await _do_call_tool(cmd)
+            else:
+                resp = {"type": "error", "error": f"unknown command: {ctype}"}
+        except Exception as e:
+            logger.debug("[plugin_worker] command handler error: {}", e)
+            resp = {"type": "error", "error": str(e)}
+    _PROTOCOL_STREAM.write(json.dumps(resp) + "\n")
+    _PROTOCOL_STREAM.flush()
 
 
 def _call_register(mod: Any, ctx: Any = None) -> Any:
@@ -318,16 +370,22 @@ def _call_register(mod: Any, ctx: Any = None) -> Any:
 
 
 async def _do_register(cmd: dict[str, Any]) -> dict[str, Any]:
-    import importlib.util
     from pathlib import Path
 
+    source = cmd.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return {
+            "type": "error",
+            "error": "no plugin source in the command: the host gates the bytes it ships and this worker "
+            "runs those, not whatever the path holds now",
+        }
     path = Path(cmd["path"])
-    spec = importlib.util.spec_from_file_location(path.parent.name, str(path))
-    if not spec or not spec.loader:
-        return {"type": "error", "error": "cannot load spec"}
-    mod = importlib.util.module_from_spec(spec)
-    _apply_module_sandbox(mod)
-    spec.loader.exec_module(mod)
+    name = path.parent.name
+    try:
+        mod = _load_plugin_module(name, str(path), source)
+    except Exception as e:
+        logger.debug("[plugin_worker] plugin source failed to execute: {}", e)
+        return {"type": "error", "error": str(e)}
     if not hasattr(mod, "register"):
         return {"type": "error", "error": "no register() function"}
     with_timeout = cmd.get("register_timeout", 2.0)
@@ -337,7 +395,7 @@ async def _do_register(cmd: dict[str, Any]) -> dict[str, Any]:
                 None,
                 _call_register,
                 mod,
-                PluginContext(path.parent.name),
+                PluginContext(name),
             ),
             timeout=with_timeout,
         )
@@ -360,19 +418,25 @@ async def _do_register(cmd: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _do_call_tool(cmd: dict[str, Any]) -> dict[str, Any]:
-    import importlib.util
     from pathlib import Path
 
+    source = cmd.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return {
+            "type": "error",
+            "error": "no plugin source in the command: the host gates the bytes it ships and this worker "
+            "runs those, not whatever the path holds now",
+        }
     path = Path(cmd["path"])
-    spec = importlib.util.spec_from_file_location(path.parent.name, str(path))
-    if not spec or not spec.loader:
-        return {"type": "error", "error": "cannot load spec"}
-    mod = importlib.util.module_from_spec(spec)
-    _apply_module_sandbox(mod)
-    spec.loader.exec_module(mod)
+    name = path.parent.name
+    try:
+        mod = _load_plugin_module(name, str(path), source)
+    except Exception as e:
+        logger.debug("[plugin_worker] plugin source failed to execute: {}", e)
+        return {"type": "error", "error": str(e)}
     if not hasattr(mod, "register"):
         return {"type": "error", "error": "no register() function"}
-    ctx = PluginContext(path.parent.name)
+    ctx = PluginContext(name)
     try:
         plugin = _call_register(mod, ctx)
     except Exception as e:
@@ -388,7 +452,8 @@ async def _do_call_tool(cmd: dict[str, Any]) -> dict[str, Any]:
     args = cmd.get("args", {})
     tool_timeout = cmd.get("tool_timeout", 30.0)
     try:
-        result = await asyncio.wait_for(handler(**args), timeout=tool_timeout)
+        with _off_protocol_streams():
+            result = await asyncio.wait_for(handler(**args), timeout=tool_timeout)
         return {"type": "result", "result": result}
     except TimeoutError:
         return {"type": "error", "error": f"tool {tool_name} timed out after {tool_timeout}s"}
