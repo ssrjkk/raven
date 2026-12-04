@@ -19,6 +19,15 @@ classifiers = [
 ]
 dependencies = [
     "fastapi>=0.162.0,<1.0",
+    # fastapi 0.165 wraps every app in its own ASGI telemetry middleware, which decides that logging
+    # is configured by matching the global provider against a hardcoded table of deferred providers.
+    # opentelemetry-api 1.46.0 moved that provider to opentelemetry.logs._internal and made
+    # version/schema_url keyword-only, so the table misses, the middleware calls
+    # _logs.get_logger(name, version, provider, schema_url=...) positionally, and every request dies
+    # with "get_logger() takes 1 positional argument but 3 positional arguments (and 1 keyword-only
+    # argument) were given". The ceiling is what keeps a gateway that starts also a gateway that
+    # answers.
+    "opentelemetry-api>=1.44,<1.46",
     # Security floors: advisories patched in these versions (pip-audit clean-rooms)
     "starlette>=1.10.0,<2.0",
     "anyio>=4.14.2,<5.0",
