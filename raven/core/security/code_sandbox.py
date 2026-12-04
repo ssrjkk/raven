@@ -313,7 +313,7 @@ def _is_dunder(token: str) -> bool:
     return len(token) > 4 and token.startswith("__") and token.endswith("__")
 
 
-def _plugin_node_findings(node: ast.AST) -> list[CodeIssue]:
+def _plugin_node_findings(node: ast.AST, where: str) -> list[CodeIssue]:
     findings: list[CodeIssue] = []
     line = getattr(node, "lineno", 0)
 
@@ -321,27 +321,28 @@ def _plugin_node_findings(node: ast.AST) -> list[CodeIssue]:
         findings.append(CodeIssue(line=line, message=message))
 
     if isinstance(node, ast.Attribute) and _is_dunder(node.attr) and node.attr not in PLUGIN_GATE_DUNDERS:
-        add(f"dunder attribute '{node.attr}' is not allowed in plugin source")
+        add(f"dunder attribute '{node.attr}' is not allowed in {where}")
     if isinstance(node, ast.Name) and _is_dunder(node.id) and node.id not in PLUGIN_GATE_DUNDERS:
-        add(f"name '{node.id}' is not allowed in plugin source")
+        add(f"name '{node.id}' is not allowed in {where}")
     if isinstance(node, ast.Name) and node.id in PLUGIN_GATE_BUILTINS:
-        add(f"use of '{node.id}' is not allowed in plugin source")
+        add(f"use of '{node.id}' is not allowed in {where}")
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
         and _is_dunder(node.value)
         and node.value not in PLUGIN_GATE_DUNDERS
     ):
-        add(f"dunder string literal '{node.value}' is not allowed in plugin source")
+        add(f"dunder string literal '{node.value}' is not allowed in {where}")
     return findings
 
 
-def plugin_source_issues(source: str) -> list[CodeIssue]:
+def plugin_source_issues(source: str, *, where: str = "plugin source") -> list[CodeIssue]:
     """Every refusal this plugin source would earn from the gate, in line order.
 
     The walk covers reads only: `def __init__` or `def __repr__` in a plugin's own class names a method
     the interpreter may call, and grants nothing, so it is not a finding. What is denied is the ability
-    to *reach* a dunder — by attribute, by name, or as the string a lookup would use.
+    to *reach* a dunder — by attribute, by name, or as the string a lookup would use. `where` names the
+    surface the source came from, so the same walk can answer for a debug target.
     """
     try:
         tree = ast.parse(source)
@@ -349,7 +350,7 @@ def plugin_source_issues(source: str) -> list[CodeIssue]:
         return [CodeIssue(line=e.lineno or 1, message=f"Syntax Error: {e}")]
     findings: list[CodeIssue] = []
     for node in ast.walk(tree):
-        findings.extend(_plugin_node_findings(node))
+        findings.extend(_plugin_node_findings(node, where))
     # `ast.walk` is breadth-first, so a nested chain reports its outer attribute before its inner one and
     # two findings on one statement can come back in either order. Sorting by line makes the first
     # refusal the one nearest the top of the file, which is what the operator reads.
@@ -365,3 +366,17 @@ def validate_plugin_source(source: str) -> str | None:
     """
     findings = plugin_source_issues(source)
     return findings[0].message if findings else None
+
+
+def debug_target_issues(source: str) -> list[CodeIssue]:
+    """The same walk, over the file a debug session is about to exec.
+
+    The debug namespace already refuses the names this walk denies at the source level — measured on a
+    `.py` run through `_DebugSession`: `import json` died with `ImportError: __import__ not found`,
+    `open(...)` with `NameError: name 'open' is not defined`, and `super().__enter__()` with
+    `NameError: name 'super' is not defined`. What the namespace did NOT stop was the object-graph walk:
+    the same three lines that escaped the plugin worker read a file outside every workspace here, because
+    reading a dunder needs no builtin at all. So the gate costs nothing that still worked, and it closes
+    the one route the blacklist could not.
+    """
+    return plugin_source_issues(source, where="a debug target")
