@@ -42,7 +42,7 @@ describe("MessageBubble", () => {
 
   it("renders timestamps", () => {
     render(<MessageBubble message={{ ...baseMessage, role: "user" }} />);
-    expect(screen.getByText(/2025/)).toBeInTheDocument();
+    expect(screen.getByText(new Date(baseMessage.created_at).toLocaleString())).toBeInTheDocument();
   });
 
   it("handles empty content", () => {
