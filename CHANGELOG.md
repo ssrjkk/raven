@@ -10,6 +10,10 @@ A duplicate `## [Unreleased]` block from the pre-0.4.8 era is archived verbatim 
 
 ## [Unreleased]
 
+- Require explicit credentials for the optional monitoring and PostgreSQL stacks. Remove anonymous Grafana access and keep the full profile scrape targets local to its services.
+
+- Start the documented Docker quickstart with the minimal profile. Publish root Compose ports on host loopback and listen on the container interface for the dashboard.
+
 The detail for the 181 commits after the 0.4.8 bump (`5b21751`) is archived verbatim in
 `docs/archive/changelog-unreleased-2026-11-16.md`. This section keeps the notable slice, as `AGENTS.md`
 asks: the changelog is not a fix log.
