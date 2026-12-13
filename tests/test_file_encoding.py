@@ -2,7 +2,7 @@
 
 `open()`, `Path.open()`, `read_text()` and `write_text()` without `encoding=` use
 `locale.getpreferredencoding(False)` — cp1251 on a Russian Windows, ANSI_X3.4-1968 under a POSIX `C`
-locale. Raven's own writers do not follow that: `raven/core/_json.py` serialises with orjson, which
+locale. Raven's own writers do not follow that: `raven/core/_json.py` serialises with pydantic-core, which
 emits raw UTF-8 instead of ASCII escapes, and several writers already state `encoding="utf-8"`. When
 the reader disagrees with the writer the audit trail is the first thing to show it, because a
 mis-decoded line no longer hashes to the value stored next to it — see
@@ -199,7 +199,7 @@ def _loguru_child(tmp_dir: str) -> str:
 
 
 def test_loguru_file_sink_writes_utf8_under_a_c_locale(tmp_path: Path) -> None:
-    """`logger.add(path)` inherits the locale too, and orjson puts raw UTF-8 on the wire.
+    """`logger.add(path)` inherits the locale too, and the JSON writer puts raw UTF-8 on the wire.
 
     Without `encoding="utf-8"` on the sink, a `C` locale raises inside the sink and the record never
     reaches the file — the failure is silent for whoever reads the log afterwards.

@@ -139,7 +139,7 @@ DEFAULT_MODEL=ollama/hf.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-he
 ```
 
 ```bash
-docker compose --profile heretic up -d
+docker compose -f deploy/docker-compose.yml --profile heretic up -d
 ```
 
 The `heretic-init` service waits for Ollama and pulls the reference over its HTTP API; the `raven`

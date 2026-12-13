@@ -70,8 +70,14 @@ Five commands are installed with the package:
 
 Or with Docker:
 
+The `raven_workspace` and `raven_home` volumes persist workspace files and the catalogue. A new workspace starts from the image. Later edits in the host's `./workspace` are not synced.
+
+Run from the repository root with a configured `.env` file. Open <http://127.0.0.1:18888> on the host. Stop with `docker compose --profile minimal down`.
+
+On Linux, the container user `raven` needs write access to `data/`. Set `GRAFANA_ADMIN_PASSWORD` in `.env` for the full profile or standalone monitoring. For standalone PostgreSQL set `POSTGRES_PASSWORD` and use the same password in `DATABASE_URL`. For existing volumes, rotate credentials inside the services.
+
 ```bash
-docker compose up -d
+docker compose --profile minimal up -d --build
 ```
 
 ## What it can do
@@ -215,7 +221,7 @@ imports the published image.
 
 ```bash
 # Docker
-docker compose up -d
+docker compose --profile minimal up -d --build
 
 # systemd
 sudo cp deploy/raven.service /etc/systemd/system/

@@ -9,6 +9,8 @@ services:
       - ../.env
     environment:
       - PYTHONUNBUFFERED=1
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=18888
       - DB_PATH=/app/data/raven.db
       - LOG_FILE=/app/data/raven.log
       - WORKSPACE_PATH=/app/workspace
@@ -21,11 +23,13 @@ services:
       ollama:
         condition: service_started
     volumes:
+      - raven_home:/app/.raven
       - raven_data:/app/data
       - raven_workspace:/app/workspace
     ports:
       - target: 18888
         published: 18888
+        host_ip: 127.0.0.1
         protocol: tcp
     restart: unless-stopped
     healthcheck:
@@ -67,6 +71,7 @@ services:
     ports:
       - target: 11434
         published: ${OLLAMA_PORT:-11434}
+        host_ip: 127.0.0.1
         protocol: tcp
     volumes:
       - ollama_data:/root/.ollama
@@ -117,6 +122,7 @@ networks:
         - subnet: 172.20.0.0/16
 
 volumes:
+  raven_home:
   raven_data:
     driver: local
   raven_workspace:
