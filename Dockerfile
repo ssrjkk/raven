@@ -57,7 +57,7 @@ COPY workspace/ workspace/
 COPY plugins/ plugins/
 COPY --from=web-builder /web/dist /app/web/dist
 
-RUN mkdir -p /app/data /app/workspace && chown -R raven:raven /app/data /app/workspace && \
+RUN install -d -m 0700 -o raven -g raven /app/.raven && mkdir -p /app/data /app/workspace && chown -R raven:raven /app/data /app/workspace && \
     chmod 755 /app/data /app/workspace
 
 VOLUME ["/app/data", "/app/workspace"]

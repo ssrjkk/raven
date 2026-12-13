@@ -10,6 +10,8 @@ A duplicate `## [Unreleased]` block from the pre-0.4.8 era is archived verbatim 
 
 ## [Unreleased]
 
+- Persist the container catalogue in a dedicated user-owned volume. Replace orjson with the existing Pydantic serializer and the standard library decoder, retaining compact UTF-8 audit payloads.
+
 - Require explicit credentials for the optional monitoring and PostgreSQL stacks. Remove anonymous Grafana access and keep the full profile scrape targets local to its services.
 
 - Start the documented Docker quickstart with the minimal profile. Publish root Compose ports on host loopback and listen on the container interface for the dashboard.

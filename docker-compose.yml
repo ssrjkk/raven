@@ -4,6 +4,7 @@ services:
     ports:
       - "127.0.0.1:18888:18888"
     volumes:
+      - raven_home:/app/.raven
       - ./data:/app/data
       - ./.env:/app/.env:ro
       - ./workspace:/app/workspace:ro
@@ -50,6 +51,7 @@ services:
       - full
 
 volumes:
+  raven_home:
   grafana_data:
   prometheus_data:
 
