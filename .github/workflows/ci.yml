@@ -118,7 +118,7 @@ jobs:
           docker compose up --no-build -d
           check_live() {
             for i in {1..60}; do
-              if curl -fsS --max-time 3 http://127.0.0.1:18888/api/health/live | jq -e '.status == "ok"'; then
+              if curl -fsS --max-time 3 http://127.0.0.1:18888/api/health/ready | jq -e '.status == "ok" and .checks.database.ok'; then
                 return 0
               fi
               sleep 2
@@ -127,6 +127,7 @@ jobs:
             return 1
           }
           check_live
+          docker compose exec -T raven test -w /app/workspace/memory
           docker compose restart raven
           check_live
 

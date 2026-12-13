@@ -7,7 +7,7 @@ services:
       - raven_home:/app/.raven
       - ./data:/app/data
       - ./.env:/app/.env:ro
-      - ./workspace:/app/workspace:ro
+      - raven_workspace:/app/workspace
     environment:
       - PYTHONUNBUFFERED=1
       - WEB_HOST=0.0.0.0
@@ -52,6 +52,7 @@ services:
 
 volumes:
   raven_home:
+  raven_workspace:
   grafana_data:
   prometheus_data:
 
