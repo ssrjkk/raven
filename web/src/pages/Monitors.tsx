@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Activity, AlertCircle, CheckCircle2, Pause, XCircle } from "lucide-react";
 
-import { api } from "../api/client";
+import { api, type MonitorData } from "../api/client";
 import PageHeader from "../components/PageHeader";
 import { Skeleton, SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
@@ -16,28 +16,22 @@ const monitorStatusIcon: Record<string, { icon: typeof Activity; color: string }
 export default function Monitors() {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { data: monitorsData, isLoading } = useApiQuery<import("../api/client").MonitorData[]>(["monitors"], () => api.monitors());
+  const { data: monitorsData, isLoading, isError, isFetching, refetch } =
+    useApiQuery<MonitorData[]>(["monitors"], api.monitors);
   const monitors = monitorsData ?? [];
 
   const toggle = useMutation({
-    mutationFn: ({ action, id }: { action: string; id: string }) => api.monitorToggle(action, id),
-    onMutate: async ({ action, id }) => {
-      await qc.cancelQueries({ queryKey: ["monitors"] });
-      const prev = qc.getQueryData<import("../api/client").MonitorData[]>(["monitors"]);
-      qc.setQueryData<import("../api/client").MonitorData[]>(["monitors"], (old) =>
-        (old ?? []).map((m) => (m.id === id ? { ...m, status: action === "pause" ? "paused" : "active" } : m)),
-      );
-      return { prev };
-    },
+    mutationFn: ({ action, id }: { action: "pause" | "resume"; id: string }) =>
+      api.monitorToggle(action, id),
     onSuccess: (_data, { action }) => {
-      toast(`Monitor ${action}ed`, "success");
-      qc.invalidateQueries({ queryKey: ["monitors"] });
+      toast(action === "pause" ? "Monitor paused" : "Monitor resumed", "success");
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(["monitors"], ctx.prev);
-      toast("Failed to update monitor", "error");
-    },
+    onError: () => toast("Failed to update monitor", "error"),
+    // A timed-out request may still have reached the gateway. Re-read before enabling controls.
+    onSettled: () => qc.invalidateQueries({ queryKey: ["monitors"] }),
   });
+
+  const controlsDisabled = toggle.isPending || isError || isFetching;
 
   if (isLoading) {
     return (
@@ -51,23 +45,37 @@ export default function Monitors() {
   return (
     <div className="space-y-6">
       <PageHeader title="Monitors" subtitle="Health checks for your services" />
+      {isError && (
+        <div role="alert" className="card flex flex-wrap items-center gap-3 p-3">
+          <p className="text-sm">
+            {monitorsData ? "Could not refresh monitors. The list may be out of date." : "Could not load monitors."}
+          </p>
+          <button type="button" className="btn-soft px-3 py-1.5 text-sm"
+            onClick={() => void refetch()} disabled={isFetching}>
+            {isFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      )}
       <div className="space-y-2">
         {monitors.map((m) => {
           const cfg = monitorStatusIcon[m.status] ?? monitorStatusIcon.error;
           const StatusIcon = cfg.icon;
+          const action = m.status === "active" ? "pause" : "resume";
+          const updating = toggle.isPending && toggle.variables?.id === m.id;
+          const actionStyle = action === "pause" ? "warning" : "success";
           return (
             <div key={m.id} className="card p-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
+                <div className="flex min-w-0 items-center gap-3">
                   <span
                     className="w-9 h-9 shrink-0 rounded-xl flex items-center justify-center"
                     style={{ backgroundColor: "var(--dt-colors-bg-tertiary)" }}
                   >
                     <StatusIcon size={16} style={{ color: cfg.color }} />
                   </span>
-                  <div>
-                    <div className="text-sm font-medium">{m.name}</div>
-                    <div className="text-xs text-tertiary">
+                  <div className="min-w-0">
+                    <div className="break-words text-sm font-medium">{m.name}</div>
+                    <div className="break-words text-xs text-tertiary">
                       {m.id.slice(0, 8)} · {m.type} · {m.target.slice(0, 40)}
                     </div>
                   </div>
@@ -80,23 +88,23 @@ export default function Monitors() {
                       {m.last_check.status}
                     </span>
                   )}
-                    {m.status === "active" ? (
-                    <button onClick={() => toggle.mutate({ action: "pause", id: m.id })}
-                      className="btn-soft px-2.5 py-1 text-xs" style={{ color: "var(--dt-colors-status-warning)", backgroundColor: "var(--dt-colors-status-warning-bg)" }}>
-                      Pause
-                    </button>
-                  ) : (
-                    <button onClick={() => toggle.mutate({ action: "resume", id: m.id })}
-                      className="btn-soft px-2.5 py-1 text-xs" style={{ color: "var(--dt-colors-status-success)", backgroundColor: "var(--dt-colors-status-success-bg)" }}>
-                      Resume
-                    </button>
-                  )}
+                  <button type="button" disabled={controlsDisabled}
+                    onClick={() => toggle.mutate({ action, id: m.id })}
+                    className="btn-soft px-2.5 py-1 text-xs disabled:opacity-60"
+                    style={{
+                      color: `var(--dt-colors-status-${actionStyle})`,
+                      backgroundColor: `var(--dt-colors-status-${actionStyle}-bg)`,
+                    }}>
+                    {updating
+                      ? (toggle.variables?.action === "pause" ? "Pausing…" : "Resuming…")
+                      : (action === "pause" ? "Pause" : "Resume")}
+                  </button>
                 </div>
               </div>
             </div>
           );
         })}
-        {monitors.length === 0 && <p className="empty-state">No monitors configured.</p>}
+        {!isError && monitors.length === 0 && <p className="empty-state">No monitors configured.</p>}
       </div>
     </div>
   );
