@@ -106,6 +106,31 @@ jobs:
           docker run --rm --entrypoint sh raven:smoke -c \
             "command -v raven ravencode ravenflow"
 
+      - name: Start the minimal Compose stack and verify host access after restart
+        run: |
+          set -euo pipefail
+          echo "WEB_SECRET_KEY=$(openssl rand -hex 32)" > .env
+          echo 'services: {raven: {image: "raven:smoke"}}' > ci-image.yml
+          export COMPOSE_FILE=docker-compose.yml:ci-image.yml
+          export COMPOSE_PROFILES=minimal
+          sudo chown "$(docker run --rm raven:smoke id -u)" data
+          trap 'docker compose down --timeout 10' EXIT
+          docker compose up --no-build -d
+          check_live() {
+            for i in {1..60}; do
+              if curl -fsS --max-time 3 http://127.0.0.1:18888/api/health/ready | jq -e '.status == "ok" and .checks.database.ok'; then
+                return 0
+              fi
+              sleep 2
+            done
+            docker compose logs --tail 60
+            return 1
+          }
+          check_live
+          docker compose exec -T raven test -w /app/workspace/memory
+          docker compose restart raven
+          check_live
+
   frontend:
     name: Frontend build
     runs-on: ubuntu-latest

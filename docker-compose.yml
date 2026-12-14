@@ -2,13 +2,16 @@ services:
   raven:
     build: .
     ports:
-      - "18888:18888"
+      - "127.0.0.1:18888:18888"
     volumes:
+      - raven_home:/app/.raven
       - ./data:/app/data
       - ./.env:/app/.env:ro
-      - ./workspace:/app/workspace:ro
+      - raven_workspace:/app/workspace
     environment:
       - PYTHONUNBUFFERED=1
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=18888
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:18888/api/health/live"]
       interval: 30s
@@ -23,25 +26,33 @@ services:
   grafana:
     image: grafana/grafana:latest
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-}
+    # Validate only when Grafana starts. Compose interpolates even inactive profiles.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        : "$${GF_SECURITY_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}"
+        exec /run.sh
     profiles:
       - full
 
   prometheus:
     image: prom/prometheus:latest
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
-      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./monitoring/compose-prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     profiles:
       - full
 
 volumes:
+  raven_home:
+  raven_workspace:
   grafana_data:
   prometheus_data:
 

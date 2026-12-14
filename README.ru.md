@@ -74,8 +74,14 @@ raven start
 
 Или через Docker:
 
+Рабочие файлы и каталог сохраняются в томах `raven_workspace` и `raven_home`. При первом запуске рабочие файлы копируются из образа. Последующие изменения в `./workspace` на компьютере не синхронизируются.
+
+Из корня репозитория с настроенным файлом `.env`. Панель доступна на этом компьютере по адресу <http://127.0.0.1:18888>. Для остановки выполните `docker compose --profile minimal down`.
+
+На Linux каталог `data/` должен быть доступен для записи пользователю `raven` внутри контейнера. Для профиля `full` и отдельного мониторинга задайте `GRAFANA_ADMIN_PASSWORD` в `.env`. Для отдельного PostgreSQL задайте `POSTGRES_PASSWORD` и укажите тот же пароль в `DATABASE_URL`. Для существующих томов смените пароли в самих сервисах.
+
 ```bash
-docker compose up -d
+docker compose --profile minimal up -d --build
 ```
 
 ## Умеет
@@ -220,7 +226,7 @@ CI гоняет тот же набор на каждый push: Linux (Python 3.1
 
 ```bash
 # Docker
-docker compose up -d
+docker compose --profile minimal up -d --build
 
 # systemd
 sudo cp deploy/raven.service /etc/systemd/system/
