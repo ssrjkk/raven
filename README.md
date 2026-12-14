@@ -35,6 +35,8 @@ Both are driven by the same gateway: 15 messaging channels, a task planner, a RA
 
 ## Quick start
 
+**Choose your first step.** Browse the [public showcase](https://ssrjkk.github.io/raven/) for a recorded example, not a running personal gateway. For a local evaluation, create a disposable workspace with synthetic files, install into a Python virtual environment, configure only the provider you intend to use, and run `raven doctor` before starting the gateway. Keep it local and use plan mode for the first coding task. Do not grant production credentials or broad filesystem access during evaluation.
+
 ```bash
 git clone https://github.com/ssrjkk/raven.git
 cd raven
