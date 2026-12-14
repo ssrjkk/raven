@@ -155,11 +155,17 @@ protects both the outbound prompt and the stored transcript.
 
 ## 5. Sandboxing
 
-`sandbox_mode` (default `non-main`) decides **which sessions** run sandboxed; the
-`SandboxPolicy` objects in `raven/core/security/sandbox_policy.py` decide **how**, and are
-selected per session class (`session_type_to_policy` maps `main` / `code` / `web` / `plan`
-to the policies below). Each policy carries its own tool allow/deny lists, network flag and
-resource caps:
+Two settings and one table are in play, and they are easy to read as one:
+
+- `SANDBOX_MODE` (default `non-main`) decides **which sessions** run sandboxed at all.
+- `SANDBOX_BACKEND` (default `subprocess`) decides **what a sandbox is** for the code-execution
+  path: `raven/core/sandbox.py:get_sandbox_config()` reads it and picks `_exec_direct` (in-process),
+  `_exec_subprocess` or `_exec_docker`. `security_audit.py` reports on both.
+- The `SandboxPolicy` objects in `raven/core/security/sandbox_policy.py` carry the per-session-class
+  tool allow/deny lists, network flag and resource caps. `get_policy_for_channel` is what the gateway
+  actually calls (it maps a channel through `CHANNEL_SANDBOX_POLICY`); `session_type_to_policy` maps
+  the session classes below to the same objects. The `Backend` column is the isolation each policy was
+  written to expect - it is metadata on the record, not a value the execution path reads.
 
 | Policy | Tools | Network | Memory | Timeout | Backend |
 |--------|-------|---------|--------|---------|---------|
@@ -169,10 +175,13 @@ resource caps:
 | `web-browsing` | browser + `web_fetch`/`web_search` | yes | 512 MB | 60 s | `none` |
 | `read-only` | `read`, `glob`, `grep`, `web_search`, `web_fetch` | yes | 256 MB | 30 s | `none` |
 
-`get_policy()` falls back to `non-main` for an unknown name, so a typo in configuration
-narrows privileges instead of widening them. The two interactive policies run without a
-container backend (`sandbox_mode="none"`) and are constrained by their tool allowlist
-instead — `read-only` and `web-browsing` deny `bash`, `write` and `edit` outright.
+`get_policy()` falls back to `non-main` for an unknown name, but the path the gateway takes is
+`get_policy_for_channel()`, and that one falls back to `MAIN_SESSION_POLICY` - with the shipped
+default (`CHANNEL_SANDBOX_POLICY=""`) every channel is therefore handed the widest policy in the
+table. Setting the mapping is what turns the per-policy tool lists on; until then the allow/deny
+lists recorded for the other classes gate nothing, because `main` has `allowed_tools=None`. The two
+interactive policies are written to run without a container backend and to be constrained by their
+tool allowlist instead — `read-only` and `web-browsing` deny `bash`, `write` and `edit` outright.
 
 `code-exec` is the only policy that carries `network_rules`:
 `{"allow": ["pypi.org", "github.com", "files.pythonhosted.org"], "deny": ["*"]}` —
@@ -342,8 +351,8 @@ that read `coverage.xml`.
 
 ## 13. Self-Audit and CI
 
-`security_audit.py` runs 22 configuration checks against the live deployment (sandbox mode,
-workspace confinement, secrets, CORS, TLS) and returns fix hints; `--deep` adds 8 more that
+`security_audit.py` runs 23 configuration checks against the live deployment (sandbox mode,
+sandbox backend, workspace confinement, secrets, CORS, TLS) and returns fix hints; `--deep` adds 8 more that
 touch the network or the filesystem - dependency versions through `pip-audit`, the env-file,
 log and signing-key permissions, the Docker sandbox, network exposure, token expiry and the
 session timeout.

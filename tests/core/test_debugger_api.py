@@ -48,8 +48,8 @@ def dbg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Pa
     return TestClient(app), ws
 
 
-def _session(file_path: Path, bps: list[BreakpointRequest] | None = None) -> _DebugSession:
-    return _DebugSession(file_path, bps or [])
+def _session(file_path: Path, bps: list[BreakpointRequest] | None = None, source: str | None = None) -> _DebugSession:
+    return _DebugSession(file_path, bps or [], file_path.read_text(encoding="utf-8") if source is None else source)
 
 
 def _wait_until(session: _DebugSession, status: str, timeout: float = 5.0) -> bool:
@@ -561,3 +561,99 @@ def test_frame_info_sanitizes_locals() -> None:
     assert "api_key=***" in info["locals"]["token_line"]
     assert info["locals"]["bad"] == "<unrepresentable>"
     assert info["filename"].replace("\\", "/").endswith("test_debugger_api.py")
+
+
+class TestDebugTargetGate:
+    """The endpoint execs a file from disk, so the file is checked before anything runs.
+
+    Measured on the tree before this gate, with Python 3.12 on Windows: a `.py` inside the workspace read
+    a file outside every workspace through `().__class__.__bases__[0].__subclasses__()` and wrote the
+    contents back out — the builtins blacklist stopped `open` as a *name* and nothing stopped the walk.
+    """
+
+    WALK = (
+        "key = '__' + 'built' + 'ins' + '__'\n"
+        "proof = 'no route'\n"
+        "for c in ().__class__.__bases__[0].__subclasses__():\n"
+        "    try:\n"
+        "        real_open = c.__init__.__globals__[key]['open']\n"
+        "    except Exception:\n"
+        "        continue\n"
+        "    try:\n"
+        "        proof = real_open(r'{canary}', encoding='utf-8').read()\n"
+        "        break\n"
+        "    except Exception:\n"
+        "        continue\n"
+        "with real_open(r'{proof}', 'w', encoding='utf-8') as fh:\n"
+        "    fh.write(proof)\n"
+    )
+
+    def test_the_walk_is_refused_by_name_before_the_session_starts(
+        self, dbg: tuple[TestClient, Path], tmp_path: Path
+    ) -> None:
+        c, ws = dbg
+        target = ws / "walk.py"
+        target.write_text(self.WALK.replace("{canary}", "c").replace("{proof}", "p"), encoding="utf-8")
+        resp = c.post("/api/debug/start", json={"file": str(target)})
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "dunder attribute '__subclasses__'" in detail
+        assert detail.startswith("walk.py:")  # named by file and line, the way the plugin gate names it
+        assert dba._active_debugger is None
+
+    def test_a_canary_outside_the_workspace_stays_unread(self, dbg: tuple[TestClient, Path], tmp_path: Path) -> None:
+        c, ws = dbg
+        canary = tmp_path / "canary.txt"
+        canary.write_text("RAVEN-DEBUG-CANARY-4c9d", encoding="utf-8")
+        proof = tmp_path / "proof.txt"
+        target = ws / "exfil.py"
+        target.write_text(self.WALK.format(canary=canary, proof=proof), encoding="utf-8")
+        resp = c.post("/api/debug/start", json={"file": str(target)})
+        assert resp.status_code == 400
+        assert not proof.exists()
+        assert canary.read_text(encoding="utf-8") == "RAVEN-DEBUG-CANARY-4c9d"
+
+    def test_a_target_naming_a_builtin_the_namespace_lacks_is_named_too(self, dbg: tuple[TestClient, Path]) -> None:
+        """`open()` used to NameError after the session was already running; now the answer is earlier."""
+        c, ws = dbg
+        target = ws / "reader.py"
+        target.write_text("data = open('notes.txt', encoding='utf-8').read()\n", encoding="utf-8")
+        resp = c.post("/api/debug/start", json={"file": str(target)})
+        assert resp.status_code == 400
+        assert "use of 'open'" in resp.json()["detail"]
+
+    def test_an_ordinary_target_still_starts(self, dbg: tuple[TestClient, Path]) -> None:
+        c, ws = dbg
+        target = ws / "compute.py"
+        target.write_text("total = 0\nfor i in range(10):\n    total += i\n", encoding="utf-8")
+        resp = c.post("/api/debug/start", json={"file": str(target)})
+        assert resp.status_code == 200
+        c.post("/api/debug/stop")
+
+    def test_a_refused_file_leaves_a_running_session_alone(self, dbg: tuple[TestClient, Path]) -> None:
+        c, ws = dbg
+        assert c.post("/api/debug/start", json={"file": str(ws / "pause.py")}).status_code == 200
+        running = dba._active_debugger
+        assert running is not None
+        bad = ws / "bad.py"
+        bad.write_text("x = ().__class__.__bases__[0].__subclasses__()\n", encoding="utf-8")
+        assert c.post("/api/debug/start", json={"file": str(bad)}).status_code == 400
+        assert dba._active_debugger is running
+
+    def test_the_session_runs_the_bytes_it_gated_not_the_file_afterwards(self, tmp_path: Path) -> None:
+        """`_run` must not re-read: an edit landing between the check and the exec is the whole TOCTOU.
+
+        The disk copy divides by zero, the gated copy raises a named ValueError, and the recorded error
+        carries the exception the gated bytes produce. (The traceback's caret line is read off the file
+        for display, so the comparison is on the exception, not on the text around it.)
+        """
+        target = tmp_path / "t.py"
+        target.write_text("raise ValueError('checked-bytes')\n", encoding="utf-8")
+        gated = target.read_text(encoding="utf-8")
+        target.write_text("1 / 0\n", encoding="utf-8")
+        session = _session(target, [], gated)
+        session.start()
+        _wait_until(session, "error")
+        error = session.get_state().error or ""
+        assert "ValueError: checked-bytes" in error
+        assert "ZeroDivisionError" not in error

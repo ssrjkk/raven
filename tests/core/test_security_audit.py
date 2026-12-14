@@ -106,6 +106,23 @@ class TestSimpleSettingsBranches:
         monkeypatch.setattr(config_module.settings, "sandbox_mode", mode)
         assert _run("_check_sandbox_mode").passed is should_pass
 
+    @pytest.mark.parametrize(
+        ("backend", "should_pass"),
+        [("none", False), ("subprocess", True), ("docker", True)],
+    )
+    def test_the_backend_is_what_decides_isolation(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, should_pass: bool
+    ) -> None:
+        """`SandboxConfig(mode=settings.sandbox_backend)` is the isolation switch, not `sandbox_mode`.
+
+        Measured on the tree before this check: SANDBOX_MODE=all with SANDBOX_BACKEND=none reported
+        `passed=True` — a green light on a control that was off.
+        """
+        monkeypatch.setattr(config_module.settings, "sandbox_mode", "all")
+        monkeypatch.setattr(config_module.settings, "sandbox_backend", backend)
+        assert _run("_check_sandbox_backend").passed is should_pass
+        assert _run("_check_sandbox_mode").passed is True
+
     def test_workspace_path_set_ok(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(config_module.settings, "workspace_path", "/srv/raven/ws")
         assert _run("_check_workspace_path").passed

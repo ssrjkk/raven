@@ -600,7 +600,7 @@ def check_cli_imports() -> CheckResult:
 COMPONENTS: dict[str, dict[str, Any]] = {
     "core": {
         "paths": ["tests/core/"],
-        "ignore": ["tests/core/test_sandbox.py"],
+        "ignore": [],
         "desc": "Core engine (config, agents, gateway, task engine, tracing, webhooks)",
     },
     "channels": {
@@ -628,7 +628,6 @@ COMPONENTS: dict[str, dict[str, Any]] = {
     "unit": {
         "paths": ["tests/"],
         "ignore": [
-            "tests/core/test_sandbox.py",
             "tests/e2e/",
             "tests/integration/",
             "tests/eval/",
@@ -637,7 +636,7 @@ COMPONENTS: dict[str, dict[str, Any]] = {
         # old 1200s cap when another session was competing for CPU. The margin has to absorb a
         # contended machine, not just an idle one: 1800s matches the full-suite stage.
         "timeout": 1800,
-        "desc": "Unit tests (everything except e2e/integration/eval/sandbox)",
+        "desc": "Unit tests (everything except e2e/integration/eval)",
     },
 }
 
@@ -750,7 +749,6 @@ def check_full_tests() -> CheckResult:
         "-q",
         "--tb=short",
         "--timeout=120",
-        "--ignore=tests/core/test_sandbox.py",
         "-p",
         "no:schemathesis",
         "--benchmark-disable",

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from raven.core.auth.guards import require_permission
 from raven.core.auth.models import Permission
+from raven.core.security.code_sandbox import debug_target_issues
 from raven.core.security.path_guard import confine_path
 from raven.core.workspace import workspace_root
 from raven.tools.file import _check_no_symlinks_in_path
@@ -90,11 +91,22 @@ def create_debugger_router() -> APIRouter:
             raise HTTPException(
                 400, f"File too large for debugging ({file_path.stat().st_size} > {_MAX_FILE_SIZE} bytes)"
             )
+        # Read once, check those bytes, hand those bytes to the session: re-reading in `_run` would let an
+        # edit land between the gate and the exec, which is the window the plugin path closed by shipping
+        # source over the pipe. Refusing here also leaves a running session alone.
+        try:
+            source = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise HTTPException(400, f"Could not read {req.file}: {exc}") from exc
+        findings = debug_target_issues(source)
+        if findings:
+            first = findings[0]
+            raise HTTPException(400, f"{file_path.name}:{first.line}: {first.message}")
         with _debug_lock:
             if _active_debugger is not None:
                 _active_debugger.stop()
                 _active_debugger = None
-        session = _DebugSession(file_path, req.breakpoints)
+        session = _DebugSession(file_path, req.breakpoints, source)
         with _debug_lock:
             _active_debugger = session
         session.start()
@@ -155,8 +167,9 @@ def create_debugger_router() -> APIRouter:
 
 
 class _DebugSession:
-    def __init__(self, file_path: Path, breakpoints: list[BreakpointRequest]) -> None:
+    def __init__(self, file_path: Path, breakpoints: list[BreakpointRequest], source: str) -> None:
         self._file_path = file_path
+        self._source = source
         self._resolved_str = str(file_path).replace("\\", "/")
         self._lock = threading.Lock()
         self._breakpoints: set[tuple[str, int]] = set()
@@ -282,7 +295,7 @@ class _DebugSession:
         self._resume_event.wait()
 
     def _run(self) -> None:
-        code = self._file_path.read_text("utf-8")
+        code = self._source  # the bytes the caller gated, not a fresh read of the file
         compiled = compile(code, str(self._file_path), "exec")
         sys.settrace(self._trace_dispatch)
         try:
@@ -321,9 +334,10 @@ class _DebugSession:
                 "__file__": str(self._file_path),
                 "__builtins__": safe_builtins,
             }
-            exec(
-                compiled, ns
-            )  # running the file under debug is what a debugger does; this namespace ships no unsafe builtins  # nosec B102
+            # The target already passed `debug_target_issues`, and the namespace drops the builtins a debug
+            # session has no reason to offer. Neither is a wall against an account that can write this file
+            # — SECURITY.md says what this endpoint is and is not.
+            exec(compiled, ns)  # nosec B102
             with self._lock:
                 if self._status not in ("stopped", "error"):
                     self._status = "running"
