@@ -104,7 +104,7 @@ ml = [
     # (torch_dtype=, tokenizer=) plus evaluation_strategy= are gone from this API
     "transformers>=4.57,<5.0",
     "peft>=0.10,<1.0",
-    "datasets>=2.20,<3.0",
+    "datasets>=5.2.0,<6.0",
 ]
 ner = ["spacy>=3.8.18,<4.0"]
 postgres = ["asyncpg>=0.29"]
