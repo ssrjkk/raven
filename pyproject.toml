@@ -102,7 +102,7 @@ ml = [
     # the floor is the version the smoke test in tests/ml actually runs against: fine_tuning.py
     # passes dtype=, processing_class= and eval_strategy=, and the two older spellings
     # (torch_dtype=, tokenizer=) plus evaluation_strategy= are gone from this API
-    "transformers>=4.57,<5.0",
+    "transformers>=5.27.1,<6.0",
     "peft>=0.10,<1.0",
     "datasets>=2.20,<3.0",
 ]
