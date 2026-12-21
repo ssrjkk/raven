@@ -103,7 +103,7 @@ ml = [
     # passes dtype=, processing_class= and eval_strategy=, and the two older spellings
     # (torch_dtype=, tokenizer=) plus evaluation_strategy= are gone from this API
     "transformers>=4.57,<5.0",
-    "peft>=0.10,<1.0",
+    "peft>=0.22.0,<1.0",
     "datasets>=2.20,<3.0",
 ]
 ner = ["spacy>=3.8.18,<4.0"]
