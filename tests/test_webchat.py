@@ -279,6 +279,25 @@ class TestWebSocketEndpoints:
             event = handler.await_args.args[0]
             assert event.text == "hello"
 
+    def test_ws_uses_authenticated_role_not_the_message_body(self, channel):
+        import asyncio
+
+        from raven.core.auth.tokens import token_manager
+
+        handler = AsyncMock()
+        channel._handler = handler
+        token = asyncio.run(token_manager.create_token("viewer-id", "viewer"))
+        with TestClient(channel.app).websocket_connect(f"/ws?token={token}") as ws:
+            ws.receive_json()
+            ws.send_json(
+                {"text": "/code start build", "role": "admin", "authenticated_role": "admin", "user_id": "admin"}
+            )
+            self._wait_handler_called(handler)
+            assert handler.await_args is not None
+            event = handler.await_args.args[0]
+            assert event.user_id == "viewer-id"
+            assert event.authenticated_role == "viewer"
+
     def test_ws_announces_session_id(self, channel):
         handler = AsyncMock()
         channel._handler = handler

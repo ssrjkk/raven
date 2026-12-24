@@ -60,6 +60,8 @@ class IncomingMessage(BaseModel):
     text: str
     metadata: dict[str, Any] = {}
     priority: float = 0.0
+    # Set by WebChat after authenticating its transport, never from a message body.
+    authenticated_role: str | None = None
 
 
 class LLMResponse(BaseModel):

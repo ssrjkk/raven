@@ -15,7 +15,7 @@ from loguru import logger
 
 from raven.core.agent.registry import AgentRegistry
 from raven.core.agents.orchestrator import AgentOrchestrator
-from raven.core.auth import RBAC, Permission
+from raven.core.auth import RBAC, Permission, Role
 from raven.core.cache.llm_cache import LLMCache
 from raven.core.cache.rate_limiter import InMemoryRateLimiter, RedisRateLimiter
 from raven.core.cache.redis_client import RedisClient
@@ -633,6 +633,11 @@ class Gateway:
         try:
             logger.info("[{}] Processing message from {}[{}]", cid, event.channel, event.user_id)
             user = await self.db.find_or_create_user(event.channel, event.user_id)
+            # The WebChat account has already been authenticated by its server. The local
+            # channel user row defaults to "user" and must not silently promote a viewer.
+            # A local ban still wins; other channels continue to use their own stored roles.
+            if event.channel == "webchat" and event.authenticated_role is not None and user.get("role") != Role.BANNED:
+                user = {**user, "role": event.authenticated_role}
 
             if not await self._is_user_allowed(event, user):
                 return

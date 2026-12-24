@@ -11,13 +11,22 @@ from raven.core.workspace import resolve as workspace_resolve
 from raven.core.workspace import workspace_root
 
 if TYPE_CHECKING:
-    pass
+    from raven.core.coder.models import CodingSession
 
 
 class CodeCommand(CommandHandler):
     name = "code"
     description = "Code management"
     usage = "index [path] | search <query> | review <file> | start <goal> | status <id> | end <id>"
+
+    def _can_access_session(self, ctx: CommandContext, session: CodingSession, override: Permission) -> bool:
+        # Channel user IDs are local to their channel (like the gateway's users table).
+        # Existing CLI sessions without a channel are operator-only.
+        return (
+            bool(session.user_id and session.channel)
+            and session.user_id == ctx.event.user_id
+            and session.channel == ctx.event.channel
+        ) or bool(self.gateway._check_permission(ctx.user, override))
 
     async def execute(self, ctx: CommandContext) -> bool:
         gateway = self.gateway
@@ -31,13 +40,16 @@ class CodeCommand(CommandHandler):
             await gateway._send(ctx.event.channel, ctx.event.session_id, "Access denied: insufficient permissions")
             return True
 
+        sub = ctx.args[0].lower() if ctx.args else "help"
+        sub_args = ctx.args[1:] if len(ctx.args) > 1 else []
+        if sub in ("start", "end") and not gateway._check_permission(ctx.user, Permission.CODE_WRITE):
+            await gateway._send(ctx.event.channel, ctx.event.session_id, "Access denied: insufficient permissions")
+            return True
+
         from raven.core.coder.indexer import CodeIndexer
         from raven.core.coder.models import CodingSession, SessionStatus
         from raven.core.coder.review import CodeReviewer
         from raven.core.coder.session import CodingSessionManager
-
-        sub = ctx.args[0].lower() if ctx.args else "help"
-        sub_args = ctx.args[1:] if len(ctx.args) > 1 else []
 
         if sub == "index":
             ws = workspace_root()
@@ -97,6 +109,9 @@ class CodeCommand(CommandHandler):
             await gateway._send(ctx.event.channel, ctx.event.session_id, "\n".join(lines))
 
         elif sub == "start" and sub_args:
+            if not ctx.event.user_id or not ctx.event.channel:
+                await gateway._send(ctx.event.channel, ctx.event.session_id, "Access denied: missing session identity")
+                return True
             goal = " ".join(sub_args)
             project = str(workspace_root())
             new_session = CodingSession(
@@ -110,10 +125,10 @@ class CodeCommand(CommandHandler):
             await gateway._send(
                 ctx.event.channel,
                 ctx.event.session_id,
-                f"💻 Coding session started: {new_session.id[:8]}\n"
+                f"💻 Coding session started: {new_session.id}\n"
                 f"Goal: {goal}\n"
                 f"Project: {project}\n"
-                f"Use /code status {new_session.id[:8]} to check",
+                f"Use /code status {new_session.id} to check",
             )
 
         elif sub == "status" and sub_args:
@@ -122,13 +137,13 @@ class CodeCommand(CommandHandler):
                 session = await mgr.get_session(sub_args[0])
             finally:
                 await mgr.close()
-            if not session:
+            if not session or not self._can_access_session(ctx, session, Permission.ADMIN_READ):
                 await gateway._send(ctx.event.channel, ctx.event.session_id, f"Session not found: {sub_args[0]}")
                 return True
             await gateway._send(
                 ctx.event.channel,
                 ctx.event.session_id,
-                f"💻 Session: {session.id[:8]}\n"
+                f"💻 Session: {session.id}\n"
                 f"Goal: {session.goal}\n"
                 f"Status: {session.status.value}\n"
                 f"Files: {len(session.files)}\n"
@@ -139,7 +154,7 @@ class CodeCommand(CommandHandler):
             mgr = CodingSessionManager(gateway.db.db_path)
             try:
                 session = await mgr.get_session(sub_args[0])
-                if not session:
+                if not session or not self._can_access_session(ctx, session, Permission.ADMIN_WRITE):
                     await gateway._send(ctx.event.channel, ctx.event.session_id, f"Session not found: {sub_args[0]}")
                     return True
                 session.status = SessionStatus.COMPLETED

@@ -5,6 +5,9 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 
+from raven.core.auth.guards import require_permission
+from raven.core.auth.models import Permission
+from raven.core.auth.rbac import rbac
 from raven.core.config import settings
 from raven.core.monitor.engine import MonitorEngine
 from raven.core.routine.engine import RoutineEngine
@@ -208,9 +211,17 @@ def create_ops_router(gateway: Gateway, features: FeatureFlags) -> APIRouter:
         logger.debug("Task endpoints skipped (planner disabled)")
 
     @router.get("/api/code/list")
-    async def api_code_sessions(limit: int = 20, offset: int = 0):
+    async def api_code_sessions(request: Request, limit: int = 20, offset: int = 0):
         from raven.core.coder.session import CodingSessionManager
 
+        role = require_permission(request, Permission.CODE_READ, "Coding sessions")
+        is_admin = rbac.has_permission(role, Permission.ADMIN_READ)
+        # HTTP accounts and WebChat use the same auth user ID. Other channels have
+        # independent ID namespaces, and host CLI sessions have no channel.
+        user_id = None if is_admin else str(getattr(request.state, "user_id", "") or "")
+        if not is_admin and not user_id:
+            raise HTTPException(403, "Coding sessions require an authenticated owner")
+        channel = None if is_admin else "webchat"
         mgr = CodingSessionManager(settings.resolved_db_path)
         limit = min(limit, 1000)
         try:
@@ -222,9 +233,15 @@ def create_ops_router(gateway: Gateway, features: FeatureFlags) -> APIRouter:
                     "project_path": s.project_path,
                     "files": len(s.files),
                 }
-                for s in await mgr.list_sessions(limit=limit, offset=offset)
+                for s in await mgr.list_sessions(user_id=user_id, channel=channel, limit=limit, offset=offset)
             ]
-            return {"items": items, "total": await mgr.count_sessions(), "limit": limit, "offset": offset, "version": 1}
+            return {
+                "items": items,
+                "total": await mgr.count_sessions(user_id=user_id, channel=channel),
+                "limit": limit,
+                "offset": offset,
+                "version": 1,
+            }
         finally:
             await mgr.close()
 

@@ -239,6 +239,7 @@ class WebChatChannel(BaseChannel):
                             text=text,
                             session_id=session_id,
                             priority=PRIORITY_HIGH,
+                            authenticated_role=caller.role,
                         )
                         await self._handler(event)
                     elif text and not self._handler:

@@ -141,6 +141,18 @@ class TestCodingSessionInterpolation:
             assert "user_id = ?" in sql, sql
             assert params[0] == HOSTILE, params
 
+    async def test_channel_and_user_filters_are_both_bound(
+        self, session_store: CodingSessionManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await session_store.create_session(CodingSession(user_id="alice", channel="webchat", goal="build"))
+        seen = _statement_spy(session_store, monkeypatch)
+        assert await session_store.list_sessions(user_id="alice", channel=HOSTILE) == []
+        assert await session_store.count_sessions(user_id="alice", channel=HOSTILE) == 0
+        for sql, params in seen:
+            assert HOSTILE not in sql
+            assert "user_id = ? AND channel = ?" in sql
+            assert tuple(params[:2]) == ("alice", HOSTILE)
+
     async def test_a_user_id_that_reads_like_sql_returns_nothing_it_should_not(
         self, session_store: CodingSessionManager
     ) -> None:

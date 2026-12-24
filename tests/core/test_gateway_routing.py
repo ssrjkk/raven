@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -224,3 +225,52 @@ class TestHandleMessageInnerRouting:
         last = ch.sent_messages[-1]
         assert "test response" in last.content.lower()
         await gateway.stop()
+
+
+@pytest.mark.parametrize(
+    "channel, token_role, stored_role, allowed",
+    [
+        ("webchat", "viewer", "user", False),
+        ("webchat", "banned", "user", False),
+        ("webchat", "admin", "user", True),
+        ("webchat", "admin", "banned", False),
+        ("mock", "admin", "viewer", False),
+    ],
+)
+async def test_authenticated_webchat_role_reaches_code_command(
+    gateway: Gateway,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    channel: str,
+    token_role: str,
+    stored_role: str,
+    allowed: bool,
+) -> None:
+    from raven.core.coder.models import CodingSession, SessionStatus
+    from raven.core.coder.session import CodingSessionManager
+
+    monkeypatch.setenv("RAVEN_WORKSPACE", str(tmp_path))
+    owner_id = "other" if token_role == "admin" else "caller"
+    session = CodingSession(user_id=owner_id, channel=channel, goal="target")
+    store = CodingSessionManager(gateway.db.db_path)
+    try:
+        await store.create_session(session)
+        event = IncomingMessage(
+            channel=channel, user_id="caller", text=f"/code end {session.id}", authenticated_role=token_role
+        )
+        with (
+            patch.object(gateway.db, "find_or_create_user", new_callable=AsyncMock, return_value={"role": stored_role}),
+            patch.object(gateway, "_send", new_callable=AsyncMock) as send,
+        ):
+            await gateway._handle_message_inner(event)
+        saved = await store.get_session(session.id)
+        assert saved is not None
+        assert send.await_args is not None
+        if allowed:
+            assert saved.status is SessionStatus.COMPLETED
+            assert "ended." in send.await_args.args[2]
+        else:
+            assert saved.status is SessionStatus.ACTIVE
+            assert "Access denied: insufficient permissions" in send.await_args.args[2]
+    finally:
+        await store.close()

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from raven.core.ops_api import create_ops_router
@@ -141,6 +141,13 @@ class TestConnectionOwnership:
         features = MagicMock()
         features.is_enabled.return_value = True
         app = FastAPI()
+
+        @app.middleware("http")
+        async def operator(request: Request, call_next):
+            request.state.user_role = "admin"
+            request.state.user_id = "operator"
+            return await call_next(request)
+
         app.include_router(create_ops_router(mock_gateway, features))
         return TestClient(app)
 
@@ -193,3 +200,47 @@ class TestConnectionOwnership:
         app.include_router(create_ops_router(mock_gateway, features))
         with TestClient(app) as client:
             assert client.get("/api/task/list").status_code == 404
+
+
+@pytest.mark.parametrize("role", ["user", "viewer", "admin", "banned"])
+async def test_code_list_respects_session_owner_and_role(
+    mock_gateway, mock_features, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    from raven.core.auth.tokens import token_manager
+    from raven.core.coder.models import CodingSession
+    from raven.core.coder.session import CodingSessionManager
+    from raven.core.config import settings
+    from raven.core.middleware import auth_middleware
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(settings, "db_path", str(tmp_path / "ops.db"))
+    sessions = [
+        CodingSession(user_id="caller", channel="webchat", goal="own first", created_at=1),
+        CodingSession(user_id="caller", channel="webchat", goal="own second", created_at=2),
+        CodingSession(user_id="other", channel="webchat", goal="foreign", created_at=3),
+        CodingSession(user_id="caller", channel="telegram", goal="channel collision", created_at=4),
+        CodingSession(user_id="", channel="", goal="legacy unowned", created_at=5),
+    ]
+    mgr = CodingSessionManager(settings.resolved_db_path)
+    try:
+        for session in sessions:
+            await mgr.create_session(session)
+    finally:
+        await mgr.close()
+    app = FastAPI()
+    app.middleware("http")(auth_middleware)
+    app.include_router(create_ops_router(mock_gateway, mock_features))
+    token = await token_manager.create_token("caller", role)
+    with TestClient(app) as client:
+        response = client.get("/api/code/list?limit=1&offset=1", headers={"Authorization": f"Bearer {token}"})
+        if role == "banned":
+            assert response.status_code == 403
+        else:
+            assert response.status_code == 200
+            body = response.json()
+            if role == "admin":
+                assert body["total"] == 5
+                assert body["items"][0]["goal"] == "channel collision"
+            else:
+                assert body["total"] == 2
+                assert body["items"][0]["goal"] == "own first"

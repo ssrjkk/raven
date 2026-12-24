@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from raven.core.auth.models import Role
+from raven.core.auth.rbac import RBAC
 from raven.core.coder.models import (
     CodeFile,
     CodeSymbol,
@@ -310,7 +312,12 @@ async def test_code_status_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_code_status_found(monkeypatch: pytest.MonkeyPatch) -> None:
     sess = CodingSession(
-        goal="ship it", status=SessionStatus.ACTIVE, files=["a.py", "b.py"], history=[{"role": "user"}]
+        user_id="u1",
+        channel="web",
+        goal="ship it",
+        status=SessionStatus.ACTIVE,
+        files=["a.py", "b.py"],
+        history=[{"role": "user"}],
     )
 
     def _factory(db_path: str | Path) -> _FakeMgr:
@@ -322,7 +329,7 @@ async def test_code_status_found(monkeypatch: pytest.MonkeyPatch) -> None:
     gw = _FakeGateway()
     assert await CodeCommand(gw).execute(_ctx(args=["status", sess.id])) is True
     out = _sent(gw)[2]
-    assert f"Session: {sess.id[:8]}" in out
+    assert f"Session: {sess.id}" in out
     assert "Goal: ship it" in out
     assert "Files: 2" in out
     assert "Messages: 1" in out
@@ -341,7 +348,7 @@ async def test_code_end_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_code_end_marks_completed(monkeypatch: pytest.MonkeyPatch) -> None:
-    sess = CodingSession(goal="x", status=SessionStatus.ACTIVE)
+    sess = CodingSession(user_id="u1", channel="web", goal="x", status=SessionStatus.ACTIVE)
     captured: list[_FakeMgr] = []
 
     def _factory(db_path: str | Path) -> _FakeMgr:
@@ -370,7 +377,7 @@ async def test_code_session_commands_release_real_store(
     gw.db.db_path = tmp_path / "commands.db"
     seeded = CodingSessionManager(gw.db.db_path)
     try:
-        session = CodingSession(goal="existing")
+        session = CodingSession(user_id="u1", channel="web", goal="existing")
         await seeded.create_session(session)
     finally:
         await seeded.close()
@@ -390,3 +397,90 @@ async def test_code_session_commands_release_real_store(
     finally:
         for manager in opened:
             await manager.close()
+
+
+def _role_gateway(db_path: Path) -> _FakeGateway:
+    gw = _FakeGateway()
+    gw.db.db_path = db_path
+    access = RBAC()
+    gw._check_permission = MagicMock(
+        side_effect=lambda user, permission: access.has_permission(user["role"], permission)
+    )
+    return gw
+
+
+@pytest.mark.parametrize(
+    "role, allowed", [(Role.VIEWER, False), (Role.BANNED, False), (Role.USER, True), (Role.ADMIN, True)]
+)
+async def test_code_start_requires_write_permission(tmp_path: Path, role: Role, allowed: bool) -> None:
+    gw = _role_gateway(tmp_path / "commands.db")
+    ctx = _ctx(["start", "my project"])
+    ctx.user["role"] = role
+    await CodeCommand(gw).execute(ctx)
+    store = CodingSessionManager(gw.db.db_path)
+    try:
+        sessions = await store.list_sessions()
+        if allowed:
+            assert len(sessions) == 1
+            assert sessions[0].user_id == ctx.event.user_id
+            assert sessions[0].channel == ctx.event.channel
+            assert f"/code status {sessions[0].id}" in _sent(gw)[2]
+        else:
+            assert sessions == []
+            assert _sent(gw)[2] == "Access denied: insufficient permissions"
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    "role, owner, channel, operation, allowed",
+    [
+        (Role.VIEWER, "u1", "web", "status", True),
+        (Role.VIEWER, "other", "web", "status", False),
+        (Role.VIEWER, "u1", "web", "end", False),
+        (Role.VIEWER, "other", "web", "end", False),
+        (Role.USER, "u1", "web", "status", True),
+        (Role.USER, "u1", "web", "end", True),
+        (Role.USER, "other", "web", "status", False),
+        (Role.USER, "other", "web", "end", False),
+        (Role.USER, "u1", "telegram", "status", False),
+        (Role.USER, "u1", "telegram", "end", False),
+        (Role.USER, "", "", "status", False),
+        (Role.ADMIN, "other", "telegram", "status", True),
+        (Role.ADMIN, "other", "telegram", "end", True),
+        (Role.BANNED, "u1", "web", "status", False),
+    ],
+)
+async def test_code_session_access_is_owner_or_admin(
+    tmp_path: Path, role: Role, owner: str, channel: str, operation: str, allowed: bool
+) -> None:
+    gw = _role_gateway(tmp_path / "commands.db")
+    store = CodingSessionManager(gw.db.db_path)
+    session = CodingSession(user_id=owner, channel=channel, goal="confidential goal")
+    try:
+        await store.create_session(session)
+        ctx = _ctx([operation, session.id])
+        ctx.user["role"] = role
+        await CodeCommand(gw).execute(ctx)
+        result = _sent(gw)[2]
+        saved = await store.get_session(session.id)
+        assert saved is not None
+        assert saved.status is (SessionStatus.COMPLETED if allowed and operation == "end" else SessionStatus.ACTIVE)
+        if allowed:
+            assert ("confidential goal" if operation == "status" else "ended.") in result
+        elif role is Role.BANNED or (role is Role.VIEWER and operation == "end"):
+            assert result == "Access denied: insufficient permissions"
+        else:
+            assert result == f"Session not found: {session.id}"
+    finally:
+        await store.close()
+
+
+async def test_code_start_requires_a_bound_identity(tmp_path: Path) -> None:
+    gw = _role_gateway(tmp_path / "commands.db")
+    ctx = _ctx(["start", "ownerless"])
+    ctx.user["role"] = Role.USER
+    ctx.event.user_id = ""
+    await CodeCommand(gw).execute(ctx)
+    assert _sent(gw)[2] == "Access denied: missing session identity"
+    assert not gw.db.db_path.exists()

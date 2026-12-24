@@ -53,7 +53,7 @@ class CodingSessionManager(BaseStore):
     def __init__(self, db_path: str | Path):
         super().__init__(db_path)
 
-    _ALLOWED_WHERE = frozenset({"1=1", "user_id = ?"})
+    _ALLOWED_WHERE = frozenset({"1=1", "user_id = ?", "channel = ?", "user_id = ? AND channel = ?"})
 
     @measure_latency()
     async def create_session(self, session: CodingSession) -> CodingSession:
@@ -84,16 +84,26 @@ class CodingSessionManager(BaseStore):
             return None
         return self._row_to_session(row)
 
-    @measure_latency()
-    async def list_sessions(self, user_id: str | None = None, limit: int = 20, offset: int = 0) -> list[CodingSession]:
-        where = "1=1"
+    def _session_filter(self, user_id: str | None, channel: str | None) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
         params: list[Any] = []
-        if user_id:
-            where = "user_id = ?"
+        if user_id is not None:
+            clauses.append("user_id = ?")
             params.append(user_id)
+        if channel is not None:
+            clauses.append("channel = ?")
+            params.append(channel)
+        where = " AND ".join(clauses) or "1=1"
         if where not in self._ALLOWED_WHERE:
             msg = f"Disallowed WHERE clause: {where}"
             raise ValueError(msg)
+        return where, params
+
+    @measure_latency()
+    async def list_sessions(
+        self, user_id: str | None = None, limit: int = 20, offset: int = 0, *, channel: str | None = None
+    ) -> list[CodingSession]:
+        where, params = self._session_filter(user_id, channel)
         rows = await self._fetchall(
             f"SELECT * FROM coding_sessions WHERE {where} ORDER BY created_at DESC LIMIT ? OFFSET ?",  # the only interpolated text is a clause spelled in _ALLOWED_WHERE; every value travels as a bound parameter  # nosec B608
             (*params, limit, offset),
@@ -101,15 +111,8 @@ class CodingSessionManager(BaseStore):
         return [self._row_to_session(r) for r in rows]
 
     @measure_latency()
-    async def count_sessions(self, user_id: str | None = None) -> int:
-        where = "1=1"
-        params: list[Any] = []
-        if user_id:
-            where = "user_id = ?"
-            params.append(user_id)
-        if where not in self._ALLOWED_WHERE:
-            msg = f"Disallowed WHERE clause: {where}"
-            raise ValueError(msg)
+    async def count_sessions(self, user_id: str | None = None, *, channel: str | None = None) -> int:
+        where, params = self._session_filter(user_id, channel)
         row = await self._fetchone(
             f"SELECT COUNT(*) as cnt FROM coding_sessions WHERE {where}",  # the only interpolated text is a clause spelled in _ALLOWED_WHERE; every value travels as a bound parameter  # nosec B608
             params,
