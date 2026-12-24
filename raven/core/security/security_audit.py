@@ -25,6 +25,12 @@ from raven.core.workspace import is_configured, workspace_root
 # mirror blocks the audit (and the 120s per-test limit in check_all.py) indefinitely.
 _DEP_AUDIT_TIMEOUT_S = 60.0
 
+# Pillow has no patched release for GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) yet: the flaw is
+# an ImageMath divide/modulo trap on a crafted mode-I image, and Raven never imports
+# PIL.ImageMath, only open/convert/resize/transpose/thumbnail. Remove once a fixed Pillow
+# ships and the floor in pyproject.toml can move.
+_PIP_AUDIT_IGNORED_VULNS = ("GHSA-rr9w-vmjp-9cg9",)
+
 
 def _parse_pip_audit_findings(raw: str) -> list[str] | None:
     """Extract vulnerable ``name==version`` pairs from pip-audit JSON output (None when unparsable).
@@ -453,9 +459,12 @@ class SecurityAudit:
             c.ok("pip-audit not installed (recommend: pip install pip-audit && python -m pip_audit)")
             return
 
+        command = [sys.executable, "-m", "pip_audit", "--progress-spinner", "off", "--format", "json"]
+        for vuln_id in _PIP_AUDIT_IGNORED_VULNS:
+            command += ["--ignore-vuln", vuln_id]
         try:
             result = subprocess.run(
-                [sys.executable, "-m", "pip_audit", "--progress-spinner", "off", "--format", "json"],
+                command,
                 capture_output=True,
                 check=False,
                 timeout=_DEP_AUDIT_TIMEOUT_S,

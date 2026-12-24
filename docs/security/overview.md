@@ -363,7 +363,10 @@ On the CI side, the Security scan job installs `.[dev]`, freezes the resolved se
 `pip freeze --exclude-editable` and runs `pip-audit --strict --no-deps` against it — no
 `|| true`, so a known vulnerability fails the build. Dependency floors in `pyproject.toml`
 encode the versions that close published advisories (for example `cryptography>=50.0.0`),
-which is what keeps that job green. The rest of the CI side adds CodeQL, dependency
+which is what keeps that job green. The one temporary exception is GHSA-rr9w-vmjp-9cg9
+(CVE-2026-137940) in Pillow, which has no fixed release yet and is unreachable because
+Raven never imports `PIL.ImageMath`; CI and the deep audit pass `--ignore-vuln` for exactly
+that advisory, and the ignore comes out when the Pillow floor can move past 13.0.0. The rest of the CI side adds CodeQL, dependency
 review, a secrets scan (gitleaks), a Trivy image scan in the deploy workflow, and a
 Windows job that runs the lint/type/import/CLI checks plus the workspace-isolation and
 security test files — the platform-specific path handling is covered on the platform.
