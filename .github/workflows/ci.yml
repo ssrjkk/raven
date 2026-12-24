@@ -378,11 +378,15 @@ jobs:
 
       # --exclude-editable drops the self-install, --no-deps audits exactly that pinned set
       # rather than re-resolving it. No `|| true`: a known vulnerability fails the job.
+      # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) affects every Pillow release through 13.0.0 and
+      # has no fixed release on PyPI yet. It is an ImageMath divide/modulo trap on a crafted
+      # mode-I image; Raven never imports PIL.ImageMath (only open/convert/resize/transpose/
+      # thumbnail). Drop the ignore and raise the Pillow floor once a patched release ships.
       - name: Pip audit
         run: |
           pip freeze --exclude-editable > requirements-lock.txt
           pip install pip-audit
-          python -m pip_audit --strict --no-deps -r requirements-lock.txt
+          python -m pip_audit --strict --no-deps --ignore-vuln GHSA-rr9w-vmjp-9cg9 -r requirements-lock.txt
 
   docs:
     name: Docs build
