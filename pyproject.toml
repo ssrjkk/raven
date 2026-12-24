@@ -58,7 +58,8 @@ dependencies = [
     # 35 адварий на 12.3.0 (GHSA-78g4-xqwv-q3g8, CVE-2026-96636..96644, CVE-2026-112390..112901),
     # все закрыты только в 13.0.0: потолок <13.0 запрещал пропатченную версию и вешал Pip audit в CI.
     "Pillow>=13.0.0,<14.0",
-    "pypdf>=6.1.0,<7.0",
+    # GHSA-vxwm-8m4v-3m2w is fixed in 7.2.0; the 6.x ceiling excluded the patched release.
+    "pypdf>=7.2.0,<8.0",
     "python-docx>=1.1.0,<2.0",
     "python-pptx>=1.0.2,<2.0",
     "openpyxl>=3.1.0,<4.0",
