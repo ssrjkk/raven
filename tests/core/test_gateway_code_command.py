@@ -15,6 +15,7 @@ from raven.core.coder.models import (
     ReviewSeverity,
     SessionStatus,
 )
+from raven.core.coder.session import CodingSessionManager
 from raven.core.gateway.commands.code import CodeCommand
 
 
@@ -70,6 +71,10 @@ class _FakeMgr:
         self.created: list[CodingSession] = []
         self.updated: list[CodingSession] = []
         self.fetched: CodingSession | None = None
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
 
     async def create_session(self, session: CodingSession) -> CodingSession:
         self.created.append(session)
@@ -282,6 +287,7 @@ async def test_code_start(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("raven.core.coder.session.CodingSessionManager", _factory)
     gw = _FakeGateway()
     assert await CodeCommand(gw).execute(_ctx(args=["start", "build a thing"])) is True
+    assert captured[0].closed
     assert len(captured[0].created) == 1
     sess = captured[0].created[0]
     assert sess.goal == "build a thing"
@@ -347,6 +353,40 @@ async def test_code_end_marks_completed(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("raven.core.coder.session.CodingSessionManager", _factory)
     gw = _FakeGateway()
     assert await CodeCommand(gw).execute(_ctx(args=["end", sess.id])) is True
+    assert captured[0].closed
     assert captured[0].updated == [sess]
     assert sess.status is SessionStatus.COMPLETED
     assert _sent(gw)[2] == f"Session {sess.id[:8]} ended."
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["start", "new"], ["status", "{id}"], ["end", "{id}"], ["status", "missing"], ["end", "missing"]],
+)
+async def test_code_session_commands_release_real_store(
+    args: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    gw = _FakeGateway()
+    gw.db.db_path = tmp_path / "commands.db"
+    seeded = CodingSessionManager(gw.db.db_path)
+    try:
+        session = CodingSession(goal="existing")
+        await seeded.create_session(session)
+    finally:
+        await seeded.close()
+
+    opened: list[CodingSessionManager] = []
+    original = CodingSessionManager.__init__
+
+    def track(self: CodingSessionManager, path: str | Path) -> None:
+        original(self, path)
+        opened.append(self)
+
+    monkeypatch.setattr(CodingSessionManager, "__init__", track)
+    try:
+        assert await CodeCommand(gw).execute(_ctx(args=[arg.replace("{id}", session.id) for arg in args]))
+        assert opened
+        assert all(not manager._connected for manager in opened)
+    finally:
+        for manager in opened:
+            await manager.close()

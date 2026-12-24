@@ -36,7 +36,6 @@ class CodeCommand(CommandHandler):
         from raven.core.coder.review import CodeReviewer
         from raven.core.coder.session import CodingSessionManager
 
-        mgr = CodingSessionManager(gateway.db.db_path)
         sub = ctx.args[0].lower() if ctx.args else "help"
         sub_args = ctx.args[1:] if len(ctx.args) > 1 else []
 
@@ -103,7 +102,11 @@ class CodeCommand(CommandHandler):
             new_session = CodingSession(
                 user_id=ctx.event.user_id, channel=ctx.event.channel, goal=goal, project_path=project
             )
-            await mgr.create_session(new_session)
+            mgr = CodingSessionManager(gateway.db.db_path)
+            try:
+                await mgr.create_session(new_session)
+            finally:
+                await mgr.close()
             await gateway._send(
                 ctx.event.channel,
                 ctx.event.session_id,
@@ -114,7 +117,11 @@ class CodeCommand(CommandHandler):
             )
 
         elif sub == "status" and sub_args:
-            session = await mgr.get_session(sub_args[0])
+            mgr = CodingSessionManager(gateway.db.db_path)
+            try:
+                session = await mgr.get_session(sub_args[0])
+            finally:
+                await mgr.close()
             if not session:
                 await gateway._send(ctx.event.channel, ctx.event.session_id, f"Session not found: {sub_args[0]}")
                 return True
@@ -129,12 +136,16 @@ class CodeCommand(CommandHandler):
             )
 
         elif sub == "end" and sub_args:
-            session = await mgr.get_session(sub_args[0])
-            if not session:
-                await gateway._send(ctx.event.channel, ctx.event.session_id, f"Session not found: {sub_args[0]}")
-                return True
-            session.status = SessionStatus.COMPLETED
-            await mgr.update_session(session)
+            mgr = CodingSessionManager(gateway.db.db_path)
+            try:
+                session = await mgr.get_session(sub_args[0])
+                if not session:
+                    await gateway._send(ctx.event.channel, ctx.event.session_id, f"Session not found: {sub_args[0]}")
+                    return True
+                session.status = SessionStatus.COMPLETED
+                await mgr.update_session(session)
+            finally:
+                await mgr.close()
             await gateway._send(ctx.event.channel, ctx.event.session_id, f"Session {sub_args[0][:8]} ended.")
 
         else:

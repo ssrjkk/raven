@@ -123,11 +123,14 @@ def code_start(goal: str, project: str, user: str):
         p = Path(project).expanduser().resolve()
         session = CodingSession(user_id=user, goal=goal, project_path=str(p))
         mgr = CodingSessionManager(settings.resolved_db_path)
-        await mgr.create_session(session)
-        console.print(f"[green]Coding session started: {session.id[:8]}[/green]")
-        console.print(f"  Goal: {goal}")
-        console.print(f"  Project: {p}")
-        console.print(f"  [dim]Run 'raven code status {session.id[:8]}' to check[/dim]")
+        try:
+            await mgr.create_session(session)
+            console.print(f"[green]Coding session started: {session.id[:8]}[/green]")
+            console.print(f"  Goal: {goal}")
+            console.print(f"  Project: {p}")
+            console.print(f"  [dim]Run 'raven code status {session.id[:8]}' to check[/dim]")
+        finally:
+            await mgr.close()
 
     _run_async(_inner())
 
@@ -141,20 +144,23 @@ def code_status(session_id: str):
         from raven.core.coder.session import CodingSessionManager
 
         mgr = CodingSessionManager(settings.resolved_db_path)
-        session = await mgr.get_session(session_id)
-        if not session:
-            console.print(f"[red]Session not found: {session_id}[/red]")
-            return
-        console.print(
-            Panel.fit(
-                f"[bold]Coding Session: {session.id}[/bold]\n"
-                f"[cyan]Goal:[/cyan] {session.goal}\n"
-                f"[cyan]Project:[/cyan] {session.project_path}\n"
-                f"[cyan]Status:[/cyan] {session.status.value}\n"
-                f"[cyan]Files:[/cyan] {len(session.files)}\n"
-                f"[cyan]Messages:[/cyan] {len(session.history)}"
+        try:
+            session = await mgr.get_session(session_id)
+            if not session:
+                console.print(f"[red]Session not found: {session_id}[/red]")
+                return
+            console.print(
+                Panel.fit(
+                    f"[bold]Coding Session: {session.id}[/bold]\n"
+                    f"[cyan]Goal:[/cyan] {session.goal}\n"
+                    f"[cyan]Project:[/cyan] {session.project_path}\n"
+                    f"[cyan]Status:[/cyan] {session.status.value}\n"
+                    f"[cyan]Files:[/cyan] {len(session.files)}\n"
+                    f"[cyan]Messages:[/cyan] {len(session.history)}"
+                )
             )
-        )
+        finally:
+            await mgr.close()
 
     _run_async(_inner())
 
@@ -169,13 +175,16 @@ def code_end(session_id: str):
         from raven.core.coder.session import CodingSessionManager
 
         mgr = CodingSessionManager(settings.resolved_db_path)
-        session = await mgr.get_session(session_id)
-        if not session:
-            console.print(f"[red]Session not found: {session_id}[/red]")
-            return
-        session.status = SessionStatus.COMPLETED
-        await mgr.update_session(session)
-        console.print(f"[green]Session {session_id[:8]} ended[/green]")
+        try:
+            session = await mgr.get_session(session_id)
+            if not session:
+                console.print(f"[red]Session not found: {session_id}[/red]")
+                return
+            session.status = SessionStatus.COMPLETED
+            await mgr.update_session(session)
+            console.print(f"[green]Session {session_id[:8]} ended[/green]")
+        finally:
+            await mgr.close()
 
     _run_async(_inner())
 

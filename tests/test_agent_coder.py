@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -290,27 +291,29 @@ class TestCodeReviewer:
 
 
 class TestCodingSessionManager:
+    @pytest.fixture
+    async def manager(self, tmp_path: Path) -> AsyncIterator[CodingSessionManager]:
+        store = CodingSessionManager(tmp_path / "coder.db")
+        try:
+            yield store
+        finally:
+            await store.close()
+
     @pytest.mark.asyncio
-    async def test_create_and_get_session(self, tmp_path):
-        db_path = str(tmp_path / "coder_test.db")
-        manager = CodingSessionManager(db_path)
+    async def test_create_and_get_session(self, manager: CodingSessionManager) -> None:
         session = CodingSession(goal="test goal", user_id="u1")
         saved = await manager.create_session(session)
         assert saved.id is not None
         assert saved.goal == "test goal"
 
     @pytest.mark.asyncio
-    async def test_list_sessions(self, tmp_path):
-        db_path = str(tmp_path / "coder_list.db")
-        manager = CodingSessionManager(db_path)
+    async def test_list_sessions(self, manager: CodingSessionManager) -> None:
         await manager.create_session(CodingSession(goal="goal 1", user_id="u1"))
         sessions = await manager.list_sessions()
         assert len(sessions) >= 1
 
     @pytest.mark.asyncio
-    async def test_update_session(self, tmp_path):
-        db_path = str(tmp_path / "coder_update.db")
-        manager = CodingSessionManager(db_path)
+    async def test_update_session(self, manager: CodingSessionManager) -> None:
         s = CodingSession(goal="goal to update", user_id="u1")
         await manager.create_session(s)
         s.status = SessionStatus.COMPLETED
@@ -320,16 +323,12 @@ class TestCodingSessionManager:
         assert loaded.status == SessionStatus.COMPLETED
 
     @pytest.mark.asyncio
-    async def test_get_nonexistent(self, tmp_path):
-        db_path = str(tmp_path / "coder_nonexist.db")
-        manager = CodingSessionManager(db_path)
+    async def test_get_nonexistent(self, manager: CodingSessionManager) -> None:
         session = await manager.get_session("nonexistent_id")
         assert session is None
 
     @pytest.mark.asyncio
-    async def test_add_history(self, tmp_path):
-        db_path = str(tmp_path / "coder_hist.db")
-        manager = CodingSessionManager(db_path)
+    async def test_add_history(self, manager: CodingSessionManager) -> None:
         s = CodingSession(goal="hist test", user_id="u1")
         await manager.create_session(s)
         await manager.add_history(s.id, "user", "hello")
@@ -338,9 +337,7 @@ class TestCodingSessionManager:
         assert len(loaded.history) >= 1
 
     @pytest.mark.asyncio
-    async def test_delete_session(self, tmp_path):
-        db_path = str(tmp_path / "coder_del.db")
-        manager = CodingSessionManager(db_path)
+    async def test_delete_session(self, manager: CodingSessionManager) -> None:
         s = CodingSession(goal="to delete", user_id="u1")
         await manager.create_session(s)
         await manager.delete_session(s.id)
@@ -348,9 +345,7 @@ class TestCodingSessionManager:
         assert loaded is None
 
     @pytest.mark.asyncio
-    async def test_list_sessions_by_user(self, tmp_path):
-        db_path = str(tmp_path / "coder_user.db")
-        manager = CodingSessionManager(db_path)
+    async def test_list_sessions_by_user(self, manager: CodingSessionManager) -> None:
         await manager.create_session(CodingSession(goal="user1 goal", user_id="u1"))
         await manager.create_session(CodingSession(goal="user2 goal", user_id="u2"))
         u1_sessions = await manager.list_sessions(user_id="u1")

@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from raven.core.coder.session import CodingSessionManager
+from raven.core.monitor.store import MonitorStore
+from raven.core.routine.store import RoutineStore
+from raven.core.task_engine.store import TaskStore
 
 
 async def _seed_monitors(store: Any, n: int, prefix: str = "m") -> None:
@@ -72,29 +78,24 @@ async def _seed_sessions(mgr: Any, n: int) -> None:
         await mgr.create_session(s)
 
 
-@pytest.fixture(autouse=True)
-async def _reset_conns() -> None:
-    pass
-
-
 class TestMonitorPagination:
-    @pytest.mark.asyncio
-    async def test_list_with_limit(self, tmp_path: Path) -> None:
-        from raven.core.monitor.store import MonitorStore
+    @pytest.fixture
+    async def store(self, tmp_path: Path) -> AsyncIterator[MonitorStore]:
+        owner = MonitorStore(tmp_path / "monitors.db")
+        try:
+            yield owner
+        finally:
+            await owner.close()
 
-        db = tmp_path / "monitors.db"
-        store = MonitorStore(db)
+    @pytest.mark.asyncio
+    async def test_list_with_limit(self, store: MonitorStore) -> None:
         await _seed_monitors(store, 10)
 
         items = await store.list_monitors(limit=3, offset=0)
         assert len(items) == 3
 
     @pytest.mark.asyncio
-    async def test_list_with_offset(self, tmp_path: Path) -> None:
-        from raven.core.monitor.store import MonitorStore
-
-        db = tmp_path / "monitors.db"
-        store = MonitorStore(db)
+    async def test_list_with_offset(self, store: MonitorStore) -> None:
         await _seed_monitors(store, 10)
 
         page1 = await store.list_monitors(limit=5, offset=0)
@@ -104,22 +105,15 @@ class TestMonitorPagination:
         assert page1[0].id != page2[0].id
 
     @pytest.mark.asyncio
-    async def test_count(self, tmp_path: Path) -> None:
-        from raven.core.monitor.store import MonitorStore
-
-        db = tmp_path / "monitors.db"
-        store = MonitorStore(db)
+    async def test_count(self, store: MonitorStore) -> None:
         await _seed_monitors(store, 7)
 
         assert await store.count_monitors() == 7
 
     @pytest.mark.asyncio
-    async def test_count_with_status_filter(self, tmp_path: Path) -> None:
+    async def test_count_with_status_filter(self, store: MonitorStore) -> None:
         from raven.core.monitor.models import MonitorStatus
-        from raven.core.monitor.store import MonitorStore
 
-        db = tmp_path / "monitors.db"
-        store = MonitorStore(db)
         await _seed_monitors(store, 5)
         await store.update_status("m_0", MonitorStatus.PAUSED)
 
@@ -127,11 +121,7 @@ class TestMonitorPagination:
         assert await store.count_monitors(status="paused") == 1
 
     @pytest.mark.asyncio
-    async def test_limit_capped_by_store_default(self, tmp_path: Path) -> None:
-        from raven.core.monitor.store import MonitorStore
-
-        db = tmp_path / "monitors.db"
-        store = MonitorStore(db)
+    async def test_limit_capped_by_store_default(self, store: MonitorStore) -> None:
         await _seed_monitors(store, 200)
 
         items = await store.list_monitors(limit=999999, offset=0)
@@ -139,69 +129,69 @@ class TestMonitorPagination:
 
 
 class TestRoutinePagination:
-    @pytest.mark.asyncio
-    async def test_list_with_limit(self, tmp_path: Path) -> None:
-        from raven.core.routine.store import RoutineStore
+    @pytest.fixture
+    async def store(self, tmp_path: Path) -> AsyncIterator[RoutineStore]:
+        owner = RoutineStore(tmp_path / "routines.db")
+        try:
+            yield owner
+        finally:
+            await owner.close()
 
-        db = tmp_path / "routines.db"
-        store = RoutineStore(db)
+    @pytest.mark.asyncio
+    async def test_list_with_limit(self, store: RoutineStore) -> None:
         await _seed_routines(store, 10)
 
         items = await store.list_routines(limit=3, offset=0)
         assert len(items) == 3
 
     @pytest.mark.asyncio
-    async def test_count(self, tmp_path: Path) -> None:
-        from raven.core.routine.store import RoutineStore
-
-        db = tmp_path / "routines.db"
-        store = RoutineStore(db)
+    async def test_count(self, store: RoutineStore) -> None:
         await _seed_routines(store, 7)
 
         assert await store.count_routines() == 7
 
 
 class TestTaskPagination:
-    @pytest.mark.asyncio
-    async def test_list_with_limit(self, tmp_path: Path) -> None:
-        from raven.core.task_engine.store import TaskStore
+    @pytest.fixture
+    async def store(self, tmp_path: Path) -> AsyncIterator[TaskStore]:
+        owner = TaskStore(tmp_path / "tasks.db")
+        try:
+            yield owner
+        finally:
+            await owner.close()
 
-        db = tmp_path / "tasks.db"
-        store = TaskStore(db)
+    @pytest.mark.asyncio
+    async def test_list_with_limit(self, store: TaskStore) -> None:
         await _seed_tasks(store, 10)
 
         items = await store.list_tasks(limit=3, offset=0)
         assert len(items) == 3
 
     @pytest.mark.asyncio
-    async def test_count(self, tmp_path: Path) -> None:
-        from raven.core.task_engine.store import TaskStore
-
-        db = tmp_path / "tasks.db"
-        store = TaskStore(db)
+    async def test_count(self, store: TaskStore) -> None:
         await _seed_tasks(store, 7)
 
         assert await store.count_tasks() == 7
 
 
 class TestCodeSessionPagination:
-    @pytest.mark.asyncio
-    async def test_list_with_limit_and_offset(self, tmp_path: Path) -> None:
-        from raven.core.coder.session import CodingSessionManager
+    @pytest.fixture
+    async def mgr(self, tmp_path: Path) -> AsyncIterator[CodingSessionManager]:
+        owner = CodingSessionManager(tmp_path / "sessions.db")
+        try:
+            yield owner
+        finally:
+            await owner.close()
 
-        db = tmp_path / "sessions.db"
-        mgr = CodingSessionManager(db)
+    @pytest.mark.asyncio
+    async def test_list_with_limit_and_offset(self, mgr: CodingSessionManager) -> None:
         await _seed_sessions(mgr, 10)
 
         items = await mgr.list_sessions(limit=3, offset=0)
         assert len(items) == 3
 
     @pytest.mark.asyncio
-    async def test_list_with_offset_skips_first(self, tmp_path: Path) -> None:
-        from raven.core.coder.session import CodingSessionManager
-
-        db = tmp_path / "sessions.db"
-        mgr = CodingSessionManager(db)
+    async def test_list_with_offset_skips_first(self, mgr: CodingSessionManager) -> None:
         await _seed_sessions(mgr, 5)
 
         items = await mgr.list_sessions(limit=3, offset=2)
@@ -209,22 +199,15 @@ class TestCodeSessionPagination:
         assert items[0].id == "s_2"
 
     @pytest.mark.asyncio
-    async def test_count(self, tmp_path: Path) -> None:
-        from raven.core.coder.session import CodingSessionManager
-
-        db = tmp_path / "sessions.db"
-        mgr = CodingSessionManager(db)
+    async def test_count(self, mgr: CodingSessionManager) -> None:
         await _seed_sessions(mgr, 7)
 
         assert await mgr.count_sessions() == 7
 
     @pytest.mark.asyncio
-    async def test_count_by_user(self, tmp_path: Path) -> None:
+    async def test_count_by_user(self, mgr: CodingSessionManager) -> None:
         from raven.core.coder.models import CodingSession
-        from raven.core.coder.session import CodingSessionManager
 
-        db = tmp_path / "sessions.db"
-        mgr = CodingSessionManager(db)
         await _seed_sessions(mgr, 3)
         s = CodingSession(id="u_s", goal="u", user_id="other_user")
         await mgr.create_session(s)
