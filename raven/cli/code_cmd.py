@@ -125,10 +125,10 @@ def code_start(goal: str, project: str, user: str):
         mgr = CodingSessionManager(settings.resolved_db_path)
         try:
             await mgr.create_session(session)
-            console.print(f"[green]Coding session started: {session.id[:8]}[/green]")
+            console.print(f"[green]Coding session started: {session.id}[/green]")
             console.print(f"  Goal: {goal}")
             console.print(f"  Project: {p}")
-            console.print(f"  [dim]Run 'raven code status {session.id[:8]}' to check[/dim]")
+            console.print(f"  [dim]Run 'raven code status {session.id}' to check[/dim]")
         finally:
             await mgr.close()
 

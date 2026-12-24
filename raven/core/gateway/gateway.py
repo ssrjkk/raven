@@ -629,6 +629,14 @@ class Gateway:
 
     async def _handle_message_inner(self, event: IncomingMessage, cid: str = ""):
         bind_context(channel_id=event.channel, user_id=event.user_id, session_id=event.session_id or "")
+        # A generated 12-hex coding-session ID can look like a phone number. Preserve
+        # only a complete, exact status/end command for routing; normal message/LLM
+        # text still passes through PII redaction, even if the command is not handled.
+        code_id_command = (
+            event.model_copy()
+            if re.fullmatch(r"/code\s+(?:status|end)\s+[0-9a-f]{12}", event.text.strip(), re.IGNORECASE)
+            else None
+        )
         event.text = redact_pii(event.text)
         try:
             logger.info("[{}] Processing message from {}[{}]", cid, event.channel, event.user_id)
@@ -645,7 +653,7 @@ class Gateway:
             if not await self._enforce_sandbox_policy(event, user):
                 return
 
-            handled = await self._handle_command(event, user)
+            handled = await self._handle_command(code_id_command if code_id_command is not None else event, user)
             if handled:
                 return
 

@@ -298,6 +298,29 @@ class TestWebSocketEndpoints:
             assert event.user_id == "viewer-id"
             assert event.authenticated_role == "viewer"
 
+    @pytest.mark.parametrize("query_auth", [True, False])
+    def test_ws_revoked_admin_credential_cannot_dispatch_a_command(self, channel, query_auth: bool):
+        import asyncio
+
+        from starlette.websockets import WebSocketDisconnect
+
+        from raven.core.auth.tokens import token_manager
+
+        handler = AsyncMock()
+        channel._handler = handler
+        token = asyncio.run(token_manager.create_token("operator-id", "admin"))
+        route = f"/ws?token={token}" if query_auth else "/ws"
+        with TestClient(channel.app).websocket_connect(route) as ws:
+            if not query_auth:
+                ws.send_json({"token": token})
+            assert ws.receive_json()["type"] == "session"
+            asyncio.run(token_manager.revoke_token(token))
+            ws.send_json({"text": "/code end foreign-session"})
+            with pytest.raises(WebSocketDisconnect) as disconnected:
+                ws.receive_json()
+            assert disconnected.value.code == 1008
+            handler.assert_not_awaited()
+
     def test_ws_announces_session_id(self, channel):
         handler = AsyncMock()
         channel._handler = handler

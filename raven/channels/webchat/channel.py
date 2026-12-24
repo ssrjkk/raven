@@ -102,7 +102,7 @@ def _not_found() -> JSONResponse:
     return JSONResponse(status_code=404, content={"error": "Session not found"})
 
 
-async def _authenticate_ws(websocket: WebSocket) -> Identity | None:
+async def _authenticate_ws(websocket: WebSocket) -> tuple[Identity, str] | None:
     query_token = websocket.query_params.get("token", "")
     if query_token:
         identity = await identity_from_token(query_token)
@@ -110,7 +110,7 @@ async def _authenticate_ws(websocket: WebSocket) -> Identity | None:
             await websocket.close(code=1008, reason="Authentication required")
             return None
         await websocket.accept()
-        return identity
+        return identity, query_token
 
     await websocket.accept()
     try:
@@ -129,7 +129,7 @@ async def _authenticate_ws(websocket: WebSocket) -> Identity | None:
     if identity is None:
         await websocket.close(code=1008, reason="Authentication required")
         return None
-    return identity
+    return identity, token
 
 
 class WebChatChannel(BaseChannel):
@@ -211,11 +211,10 @@ class WebChatChannel(BaseChannel):
 
         @app.websocket("/ws")
         async def websocket_endpoint(websocket: WebSocket):
-            caller = await _authenticate_ws(websocket)
-            if caller is None:
+            authenticated = await _authenticate_ws(websocket)
+            if authenticated is None:
                 return
-            websocket.state.user_id = caller.user_id
-            websocket.state.role = caller.role
+            caller, token = authenticated
             client_id = str(uuid4().hex[:8])
             self._connections[client_id] = websocket
             session_id = f"webchat:{client_id}:default"
@@ -233,13 +232,19 @@ class WebChatChannel(BaseChannel):
                     if isinstance(candidate, str) and candidate.startswith(f"webchat:{client_id}:"):
                         session_id = candidate
                     if text and self._handler:
+                        # A long-lived socket is not a permanent admin credential. In particular
+                        # demotion, logout and deactivation revoke the auth session in the store.
+                        current = await identity_from_token(token)
+                        if current is None or current.user_id != caller.user_id:
+                            await websocket.close(code=1008, reason="Authentication required")
+                            return
                         event = IncomingMessage(
                             channel="webchat",
-                            user_id=websocket.state.user_id,
+                            user_id=current.user_id,
                             text=text,
                             session_id=session_id,
                             priority=PRIORITY_HIGH,
-                            authenticated_role=caller.role,
+                            authenticated_role=current.role,
                         )
                         await self._handler(event)
                     elif text and not self._handler:

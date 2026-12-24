@@ -251,7 +251,8 @@ async def test_authenticated_webchat_role_reaches_code_command(
 
     monkeypatch.setenv("RAVEN_WORKSPACE", str(tmp_path))
     owner_id = "other" if token_role == "admin" else "caller"
-    session = CodingSession(user_id=owner_id, channel=channel, goal="target")
+    # The valid machine ID looks like an embedded phone number to the PII filter.
+    session = CodingSession(id="a9021924141c", user_id=owner_id, channel=channel, goal="target")
     store = CodingSessionManager(gateway.db.db_path)
     try:
         await store.create_session(session)
@@ -274,3 +275,14 @@ async def test_authenticated_webchat_role_reaches_code_command(
             assert "Access denied: insufficient permissions" in send.await_args.args[2]
     finally:
         await store.close()
+
+
+async def test_code_session_routing_does_not_exempt_extra_text_from_redaction(gateway: Gateway) -> None:
+    event = _event("/code status a9021924141c contact test@example.com")
+    with patch.object(gateway, "_handle_command", new_callable=AsyncMock, return_value=True) as handle:
+        await gateway._handle_message_inner(event)
+    assert handle.await_args is not None
+    text = handle.await_args.args[0].text
+    assert "test@example.com" not in text
+    assert "[EMAIL]" in text
+    assert "a9021924141c" not in text
