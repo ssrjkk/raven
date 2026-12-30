@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import os
 import re
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -24,6 +26,18 @@ def validate_session_id(session_id: str) -> str:
     if not _SAFE_SESSION_ID.match(session_id):
         raise ValueError(f"Invalid session id: {session_id!r}")
     return session_id
+
+
+def _write_session_atomically(path: Path, text: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.stem}-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        Path(tmp_name).replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(tmp_name).unlink()
+        raise
 
 
 class SessionStore:
@@ -72,9 +86,7 @@ class SessionStore:
         state["steps"] = agent.conversation.message_count
         p = self._path(session_id)
         data = json.dumps(state, ensure_ascii=False, indent=2)
-        tmp = p.with_suffix(".tmp")
-        await asyncio.to_thread(tmp.write_text, data, encoding="utf-8")
-        await asyncio.to_thread(os.replace, tmp, p)
+        await asyncio.to_thread(_write_session_atomically, p, data)
         logger.info("Session saved: {}", session_id)
         return session_id
 
@@ -96,7 +108,12 @@ class SessionStore:
             logger.error("Failed to load session {}: {}", session_id, exc)
             return None
         data["updated"] = time.time()
-        await asyncio.to_thread(p.write_text, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            await asyncio.to_thread(_write_session_atomically, p, json.dumps(data, ensure_ascii=False, indent=2))
+        except OSError as exc:
+            # A metadata touch is not required to read a valid saved session.
+            # Preserve its previous revision if the filesystem cannot commit.
+            logger.warning("Could not refresh session metadata {}: {}", session_id, exc)
         # A failed resume must not redirect the next autosave to a missing or
         # damaged session file, or leave an invalid ID installed in the store.
         self._current_session_id = session_id

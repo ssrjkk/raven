@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Generator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -252,3 +254,35 @@ class TestValidateSessionId:
         store = SessionStore(str(tmp_path))
         with pytest.raises(ValueError):
             store._path("../../outside")
+
+
+async def test_resume_metadata_write_failure_preserves_original_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SessionStore(tmp_path)
+    agent = _fake_agent()
+    sid = await store.save(agent)
+    path = tmp_path / f"{sid}.json"
+    original = path.read_text(encoding="utf-8")
+    write_text = Path.write_text
+    replace_file = os.replace
+
+    def interrupted_direct_write(self, text, *args, **kwargs):
+        if self == path:
+            write_text(self, "{", encoding="utf-8")
+            raise OSError("fixture write interruption")
+        return write_text(self, text, *args, **kwargs)
+
+    def interrupted_replace(source, destination, *args, **kwargs):
+        if Path(destination) == path:
+            raise OSError("fixture commit interruption")
+        return replace_file(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", interrupted_direct_write)
+        patch.setattr(os, "replace", interrupted_replace)
+        patch.setattr(ReActAgent, "load_state", MagicMock(return_value=agent))
+        assert await store.load(sid) is agent
+
+    assert path.read_text(encoding="utf-8") == original
+    assert list(tmp_path.glob("*.tmp")) == []
