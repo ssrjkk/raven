@@ -596,3 +596,15 @@ class TestCustomCommandDispatch:
         monkeypatch.setattr(tui, "run_streaming_agent", fake_stream)
         await tui.run_custom_command(CustomCommand(name="q", prompt="ask me"), "")
         assert called == ["ask me"]
+
+
+def test_session_list_continues_after_malformed_local_metadata(tmp_path: Path) -> None:
+    directory = _sessions(tmp_path)
+    (directory / "a-array.json").write_text("[]", encoding="utf-8")
+    (directory / "b-config.json").write_text('{"config": []}', encoding="utf-8")
+    (directory / "c-encoding.json").write_bytes(b"\xff")
+    (directory / "z-valid.json").write_text(json.dumps({"name": "Local note", "steps": 2}), encoding="utf-8")
+    result = _invoke("session", "list")
+    assert result.exit_code == 0, result.output
+    assert result.output.count("(corrupt)") == 3
+    assert "Local note" in result.output
