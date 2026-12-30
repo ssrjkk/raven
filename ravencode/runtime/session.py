@@ -90,7 +90,7 @@ class SessionStore:
         try:
             data = json.loads(await asyncio.to_thread(p.read_text, encoding="utf-8"))
             if not isinstance(data, dict):
-                raise ValueError("Expected session object")
+                raise TypeError("Expected session object")
             agent = ReActAgent.load_state(data)
         except (ValueError, TypeError, AttributeError, OSError) as exc:
             logger.error("Failed to load session {}: {}", session_id, exc)
