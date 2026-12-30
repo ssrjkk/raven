@@ -13,7 +13,7 @@ from raven.core.llm import LLMRouter
 from raven.core.mcp.mcp_client import MCPClientPool
 from raven.core.task_engine.models import Task, TaskStatus
 from raven.core.task_engine.planner import TaskPlanner
-from raven.core.task_engine.runner import TaskRunner
+from raven.core.task_engine.runner import TaskCapacityError, TaskRunner
 from raven.core.task_engine.store import TaskStore
 from raven.tools.register_all import create_task_tool_registry
 
@@ -70,8 +70,18 @@ class TaskOrchestrator:
                             full = await self._store.load_task(t.id)
                             if full is not None:
                                 await self._runner.reset_inflight_steps(full)
-                        await self._runner.submit(t)
+                        await self._runner.submit(t, wait_for_capacity=False)
                         logger.info("Task {} resumed after restart (step {})", t.id, t.current_step_index)
+                    except TaskCapacityError:
+                        # Temporary capacity is not a task failure. Keep its
+                        # durable checkpoint pending for explicit recovery.
+                        full = await self._store.load_task(t.id)
+                        if full is not None and full.status != TaskStatus.CANCELLED:
+                            full.status = TaskStatus.PENDING
+                            full.updated_at = time.time()
+                            await self._store.save_task(full)
+                            self._tasks[t.id] = full
+                        logger.warning("Task {} remains pending: recovery capacity exhausted", t.id)
                     except Exception as e:
                         logger.error("Task {} failed to resume after restart: {}", t.id, e)
                         await self._store.update_status(

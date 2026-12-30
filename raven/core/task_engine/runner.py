@@ -58,6 +58,10 @@ def subject_role(task: Task) -> str | None:
     return role if isinstance(role, str) and role.strip() else None
 
 
+class TaskCapacityError(RuntimeError):
+    """No local execution slot is available."""
+
+
 class TaskRunner:
     MAX_CONCURRENT = 10
     SUBMIT_TIMEOUT = 60.0
@@ -91,12 +95,18 @@ class TaskRunner:
         self._in_step_loop: set[str] = set()
         """Tasks whose step loop is running: only these can be interrupted by cancelling the await."""
 
-    async def submit(self, task: Task) -> Task:
+    async def submit(self, task: Task, *, wait_for_capacity: bool = True) -> Task:
         try:
-            await asyncio.wait_for(self._sem.acquire(), timeout=self.SUBMIT_TIMEOUT)
+            if wait_for_capacity:
+                await asyncio.wait_for(self._sem.acquire(), timeout=self.SUBMIT_TIMEOUT)
+            else:
+                if self._sem.locked():
+                    raise TimeoutError
+                await self._sem.acquire()
         except TimeoutError:
-            raise RuntimeError(
-                f"No capacity for task '{task.id}' after {self.SUBMIT_TIMEOUT}s "
+            waited = f" after {self.SUBMIT_TIMEOUT}s" if wait_for_capacity else ""
+            raise TaskCapacityError(
+                f"No capacity for task '{task.id}'{waited} "
                 f"({len(self._running)}/{self.MAX_CONCURRENT} running). "
                 "Wait for a running task to complete."
             ) from None
