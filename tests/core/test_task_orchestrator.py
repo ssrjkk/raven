@@ -319,6 +319,7 @@ async def test_recovery_capacity_keeps_fresh_tasks_pending(db_path, monkeypatch)
             loaded = await orch._store.load_task(task.id)
             assert loaded is not None
             assert loaded.status == TaskStatus.PENDING
+        assert orch._runner is not None
         assert len(orch._runner._running) == 1
     finally:
         release.set()
