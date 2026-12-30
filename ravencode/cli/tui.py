@@ -176,9 +176,10 @@ async def main_loop(session_id: str | None = None) -> None:
     print_help()
 
     if session_id:
-        from ravencode.runtime.session import SessionStore
+        from ravencode.runtime.session import get_session_store
 
-        store = SessionStore()
+        # Use the same store as the agent's autosave path.
+        store = get_session_store()
         agent = await store.load(session_id)
         if agent is not None:
             _session_agent = agent

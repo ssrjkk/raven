@@ -396,6 +396,28 @@ class TestTUIContinuity:
         assert tui._session_agent.conversation.message_count == 1
         assert any("remember me" in json.dumps(m) for m in tui._session_agent.conversation.messages)
 
+    async def test_cli_resume_and_autosave_share_the_same_session(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from ravencode.runtime import session as session_mod
+
+        store = session_mod.SessionStore(storage_dir=tmp_path)
+        (tmp_path / "resumed.json").write_text(
+            json.dumps({"name": "resumed", "config": {}, "conversation": []}), encoding="utf-8"
+        )
+        monkeypatch.setattr(session_mod, "_session_store", store)
+        monkeypatch.setattr(session_mod, "data_path", lambda *args: tmp_path)
+        monkeypatch.setattr(tui, "_session_agent", None)
+        monkeypatch.setattr(Prompt, "ask", lambda *a, **k: "/exit")
+        monkeypatch.setattr(tui, "set_question_callback", lambda cb: None)
+        monkeypatch.setattr(tui, "ensure_plugin_tools", AsyncMock())
+        monkeypatch.setattr(tui, "ensure_mcp_tools", AsyncMock())
+        monkeypatch.setattr(tui, "discover_commands", lambda: {})
+        await tui.main_loop(session_id="resumed")
+        assert tui._session_agent is not None
+        assert await session_mod.session_save(tui._session_agent) == "resumed"
+        assert [p.name for p in tmp_path.glob("*.json")] == ["resumed.json"]
+
 
 class TestCustomAgentPolicy:
     def test_no_policy_means_no_manager(self) -> None:

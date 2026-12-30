@@ -46,6 +46,56 @@ class TestSaveLoadDelete:
         assert data["steps"] == 3
         assert "created" in data and "updated" in data
 
+    async def test_streaming_session_preserves_explicit_permissions(self, tmp_path) -> None:
+        from ravencode.runtime.agent_core import AgentConfig, EventEmitter
+        from ravencode.runtime.permissions import PermissionManager
+
+        permissions = PermissionManager()
+        permissions.allow("write", "previous rule")
+        permissions.deny("write", "restricted")
+        permissions.allow("read", "allowed")
+        agent = ReActAgent(config=AgentConfig(event_emitter=EventEmitter(), permissions=permissions))
+        store = SessionStore(str(tmp_path))
+        sid = await store.save(agent)
+        restored = await store.load(sid)
+        assert restored is not None
+        assert restored.config.event_emitter is None
+        assert restored.config.permissions is not None
+        assert restored.config.permissions.to_dict() == permissions.to_dict()
+        assert restored.config.permissions.is_allowed("write") == (False, "restricted")
+        assert restored.config.permissions.is_allowed("read") == (True, "")
+        assert restored.config.permissions.is_allowed("other") == (True, "")
+
+    async def test_legacy_runtime_objects_do_not_restore_broken_handlers(self, tmp_path) -> None:
+        store = SessionStore(str(tmp_path))
+        (tmp_path / "legacy.json").write_text(
+            json.dumps({"config": {"event_emitter": "<old emitter>", "on_message": "<old callback>"}}),
+            encoding="utf-8",
+        )
+        restored = await store.load("legacy")
+        assert restored is not None
+        assert restored.config.event_emitter is None
+        assert restored.config.on_message is None
+
+    @pytest.mark.parametrize(
+        "invalid_rules",
+        [
+            "<old manager>",
+            [{"tool": "write", "action": "unknown"}],
+            [{"tool": "write"}],
+            [None],
+            [{"tool": "write", "action": "deny", "reason": []}],
+        ],
+    )
+    async def test_invalid_saved_permissions_do_not_replace_active_session(self, tmp_path, invalid_rules) -> None:
+        store = SessionStore(str(tmp_path))
+        active = await store.save(_fake_agent())
+        (tmp_path / "bad_permissions.json").write_text(
+            json.dumps({"config": {"permissions": invalid_rules}}), encoding="utf-8"
+        )
+        assert await store.load("bad_permissions") is None
+        assert await store.save(_fake_agent()) == active
+
     async def test_load_missing(self, tmp_path) -> None:
         store = SessionStore(str(tmp_path))
         assert await store.load("nope") is None

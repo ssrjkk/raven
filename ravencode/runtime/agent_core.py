@@ -27,6 +27,10 @@ from ravencode.runtime.tools import (
     smart_truncate,
 )
 
+# Runtime-only objects cannot be restored from a JSON session file.
+_RUNTIME_CONFIG_FIELDS = frozenset({"event_emitter", "confirm_callback", "on_step", "on_message"})
+
+
 # ---------------------------------------------------------------------------
 # event system
 # ---------------------------------------------------------------------------
@@ -1113,7 +1117,16 @@ class ReActAgent:
     # -----------------------------------------------------------------------
 
     def dump_state(self) -> dict[str, Any]:
-        cfg = {k: v for k, v in self.config.__dict__.items() if not callable(v) and not k.startswith("_")}
+        cfg = {
+            k: v
+            for k, v in self.config.__dict__.items()
+            if k not in _RUNTIME_CONFIG_FIELDS and not callable(v) and not k.startswith("_")
+        }
+        # Permission rules are persistent policy, not a runtime callback.
+        # Round-trip through their existing structured representation so a
+        # resumed restricted agent retains the same rules in the same order.
+        if self.config.permissions is not None:
+            cfg["permissions"] = self.config.permissions.to_dict()
         return {
             "name": self.name,
             "config": cfg,
@@ -1137,7 +1150,25 @@ class ReActAgent:
         name = state.get("name", "raven")
         if not isinstance(name, str):
             raise TypeError("Expected session name to be text")
-        cfg_data = {k: v for k, v in cfg_data.items() if not callable(v) and not k.startswith("_")}
+        cfg_data = {
+            k: v
+            for k, v in cfg_data.items()
+            if k not in _RUNTIME_CONFIG_FIELDS and not callable(v) and not k.startswith("_")
+        }
+        permissions = cfg_data.get("permissions")
+        if permissions is not None:
+            if not isinstance(permissions, list) or any(
+                not isinstance(rule, dict)
+                or not isinstance(rule.get("tool"), str)
+                or not isinstance(rule.get("action"), str)
+                or rule["action"] not in ("allow", "deny")
+                or not isinstance(rule.get("reason", ""), str)
+                for rule in permissions
+            ):
+                # Legacy repr strings cannot reconstruct the original policy.
+                # Reject them rather than silently resuming with broader access.
+                raise TypeError("Expected structured session permission rules")
+            cfg_data["permissions"] = PermissionManager.from_dict(permissions)
         cfg = AgentConfig(**cfg_data)
         conv = Conversation(messages=messages)
         agent = cls(config=cfg, conversation=conv, llm_provider=llm_provider, name=name)
