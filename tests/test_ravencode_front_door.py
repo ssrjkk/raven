@@ -353,8 +353,19 @@ class TestTUIContinuity:
         await tui.run_streaming_agent("hi", AgentConfig())
         assert captured["conversation"] is None
 
+    @pytest.mark.parametrize(
+        "bad_payload",
+        [
+            b"{definitely not json",
+            b"[]",
+            b'{"config":[]}',
+            b'{"conversation":"not a list"}',
+            b'{"conversation":[null]}',
+            b"\xff",
+        ],
+    )
     async def test_load_adopts_the_session_and_survives_a_corrupt_file(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_payload: bytes
     ) -> None:
         good = tmp_path / "good.json"
         good.write_text(
@@ -371,9 +382,9 @@ class TestTUIContinuity:
             encoding="utf-8",
         )
         bad = tmp_path / "bad.json"
-        bad.write_text("{definitely not json", encoding="utf-8")
+        bad.write_bytes(bad_payload)
 
-        commands = iter([f"/load {bad}", f"/load {good}", "/exit"])
+        commands = iter([f"/load {good}", f"/load {bad}", "/exit"])
         monkeypatch.setattr(tui, "_session_agent", None)
         monkeypatch.setattr(Prompt, "ask", lambda *a, **k: next(commands))
         monkeypatch.setattr(tui, "set_question_callback", lambda cb: None)

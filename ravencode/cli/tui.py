@@ -242,7 +242,7 @@ async def main_loop(session_id: str | None = None) -> None:
                 continue
             try:
                 _session_agent = ReActAgent.load_state(json.loads(p.read_text(encoding="utf-8")))
-            except (json.JSONDecodeError, OSError, TypeError) as exc:
+            except (ValueError, OSError, TypeError, AttributeError) as exc:
                 console.print(f"[red]Failed to load {path}: {exc}[/red]")
                 continue
             msgs = _session_agent.conversation.message_count

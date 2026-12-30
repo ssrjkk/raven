@@ -1124,10 +1124,22 @@ class ReActAgent:
 
     @classmethod
     def load_state(cls, state: dict[str, Any], llm_provider: Any = None) -> Self:
+        # Session files are user data. Both the store and the TUI call this
+        # loader, so validate the shape before constructing a new live agent.
+        if not isinstance(state, dict):
+            raise TypeError("Expected session object")
         cfg_data = state.get("config", {})
+        if not isinstance(cfg_data, dict):
+            raise TypeError("Expected session config object")
+        messages = state.get("conversation", [])
+        if not isinstance(messages, list) or any(not isinstance(message, dict) for message in messages):
+            raise TypeError("Expected session conversation to be a list of messages")
+        name = state.get("name", "raven")
+        if not isinstance(name, str):
+            raise TypeError("Expected session name to be text")
         cfg_data = {k: v for k, v in cfg_data.items() if not callable(v) and not k.startswith("_")}
         cfg = AgentConfig(**cfg_data)
-        conv = Conversation(messages=state.get("conversation", []))
-        agent = cls(config=cfg, conversation=conv, llm_provider=llm_provider, name=state.get("name", "raven"))
+        conv = Conversation(messages=messages)
+        agent = cls(config=cfg, conversation=conv, llm_provider=llm_provider, name=name)
         _last_agent_var.set(agent)
         return agent
