@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import time
@@ -40,16 +41,23 @@ class SessionStore:
         for f in self._storage.glob("*.json"):
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    continue
+                updated = data.get("updated", 0)
+                if not isinstance(updated, (int, float)) or isinstance(updated, bool):
+                    continue
+                if isinstance(updated, float) and not math.isfinite(updated):
+                    continue
                 sessions.append(
                     {
                         "id": f.stem,
                         "created": data.get("created", 0),
-                        "updated": data.get("updated", 0),
+                        "updated": updated,
                         "summary": data.get("summary", ""),
                         "steps": data.get("steps", 0),
                     }
                 )
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, UnicodeError, OSError):
                 continue
         return sorted(sessions, key=lambda s: s["updated"], reverse=True)
 
@@ -71,7 +79,6 @@ class SessionStore:
         return session_id
 
     async def load(self, session_id: str) -> ReActAgent | None:
-        self._current_session_id = session_id
         try:
             p = self._path(session_id)
         except ValueError as exc:
@@ -82,12 +89,17 @@ class SessionStore:
             return None
         try:
             data = json.loads(await asyncio.to_thread(p.read_text, encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
+            if not isinstance(data, dict):
+                raise ValueError("Expected session object")
+            agent = ReActAgent.load_state(data)
+        except (ValueError, TypeError, AttributeError, OSError) as exc:
             logger.error("Failed to load session {}: {}", session_id, exc)
             return None
-        agent = ReActAgent.load_state(data)
         data["updated"] = time.time()
         await asyncio.to_thread(p.write_text, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        # A failed resume must not redirect the next autosave to a missing or
+        # damaged session file, or leave an invalid ID installed in the store.
+        self._current_session_id = session_id
         return agent
 
     async def delete(self, session_id: str) -> bool:

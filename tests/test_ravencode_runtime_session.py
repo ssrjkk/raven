@@ -55,6 +55,20 @@ class TestSaveLoadDelete:
         (tmp_path / "bad.json").write_text("not json", encoding="utf-8")
         assert await store.load("bad") is None
 
+    @pytest.mark.parametrize("bad_id", ["missing", "broken", "array", "../bad"])
+    async def test_failed_resume_keeps_active_session(self, tmp_path, bad_id: str) -> None:
+        store = SessionStore(str(tmp_path))
+        active = await store.save(_fake_agent())
+        broken = tmp_path / "broken.json"
+        broken.write_text("not json", encoding="utf-8")
+        array = tmp_path / "array.json"
+        array.write_text("[]", encoding="utf-8")
+        assert await store.load(bad_id) is None
+        assert await store.save(_fake_agent()) == active
+        assert broken.read_text(encoding="utf-8") == "not json"
+        assert array.read_text(encoding="utf-8") == "[]"
+        assert not (tmp_path / "missing.json").exists()
+
     async def test_load_valid(self, tmp_path) -> None:
         store = SessionStore(str(tmp_path))
         data = {
@@ -100,6 +114,14 @@ class TestList:
         store = SessionStore(str(tmp_path))
         (tmp_path / "a.json").write_text("garbage", encoding="utf-8")
         assert store.list() == []
+
+    async def test_list_skips_non_object_and_invalid_timestamp(self, tmp_path) -> None:
+        store = SessionStore(str(tmp_path))
+        (tmp_path / "array.json").write_text("[]", encoding="utf-8")
+        (tmp_path / "bad_time.json").write_text('{"updated": "unknown"}', encoding="utf-8")
+        (tmp_path / "bad_utf8.json").write_bytes(b"\xff")
+        (tmp_path / "valid.json").write_text('{"updated": 42}', encoding="utf-8")
+        assert [s["id"] for s in store.list()] == ["valid"]
 
     async def test_list_empty(self, tmp_path) -> None:
         assert SessionStore(str(tmp_path)).list() == []
