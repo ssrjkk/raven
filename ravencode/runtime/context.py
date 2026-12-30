@@ -21,6 +21,7 @@ class MemoryStore:
     path: str | Path | None = None
     _data: dict[str, Any] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _write_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _bg_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     _flush_task: asyncio.Task[None] | None = field(default=None)
     _flush_pending: bool = field(default=False)
@@ -114,9 +115,12 @@ class MemoryStore:
         p.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
 
     async def _persist(self) -> None:
-        async with self._lock:
-            snapshot = dict(self._data)
-        await asyncio.to_thread(self._write, snapshot)
+        # Capture the snapshot after acquiring the disk-write lock. Earlier
+        # writes cannot finish after a newer write and overwrite fresh memory.
+        async with self._write_lock:
+            async with self._lock:
+                snapshot = dict(self._data)
+            await asyncio.to_thread(self._write, snapshot)
 
     def __contains__(self, key: str) -> bool:
         return key in self._data
@@ -143,12 +147,11 @@ class MemoryStore:
 
     async def _flush_loop(self) -> None:
         while True:
-            async with self._lock:
-                snapshot = dict(self._data)
-                pending = self._flush_pending
-                self._flush_pending = False
-            await asyncio.to_thread(self._write, snapshot)
-            if not pending:
+            self._flush_pending = False
+            await self._persist()
+            # A dict mutation may have arrived while the disk write ran.
+            # Check the current flag, not the one from before that await.
+            if not self._flush_pending:
                 return
 
     def to_dict(self) -> dict[str, Any]:

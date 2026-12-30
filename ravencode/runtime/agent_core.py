@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -1169,8 +1170,30 @@ class ReActAgent:
                 # Reject them rather than silently resuming with broader access.
                 raise TypeError("Expected structured session permission rules")
             cfg_data["permissions"] = PermissionManager.from_dict(permissions)
+        # Session accounting is persisted alongside the conversation. Only
+        # restore recognized, non-negative finite counters and cost estimates.
+        raw_usage = state.get("usage", {})
+        if not isinstance(raw_usage, dict):
+            raise TypeError("Expected session usage object")
+        restored_usage: dict[str, float] = {}
+        for key in ("prompt_tokens", "completion_tokens", "llm_calls", "tool_calls", "cost_usd"):
+            if key not in raw_usage:
+                continue
+            value = raw_usage[key]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or value < 0
+                or (
+                    isinstance(value, float)
+                    and (not math.isfinite(value) or (key != "cost_usd" and not value.is_integer()))
+                )
+            ):
+                raise TypeError(f"Invalid session usage key: {key}")
+            restored_usage[key] = value
         cfg = AgentConfig(**cfg_data)
         conv = Conversation(messages=messages)
         agent = cls(config=cfg, conversation=conv, llm_provider=llm_provider, name=name)
+        agent._usage.update(restored_usage)
         _last_agent_var.set(agent)
         return agent

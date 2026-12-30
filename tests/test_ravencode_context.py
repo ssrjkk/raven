@@ -114,6 +114,57 @@ class TestMemoryStore:
         finally:
             Path(path).unlink(missing_ok=True)
 
+    def test_flush_persists_mutation_received_while_writing(self, tmp_path, monkeypatch):
+        path = tmp_path / "memory.json"
+        store = MemoryStore(path=path)
+
+        async def run():
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def controlled_write(func, snapshot):
+                if snapshot.get("key") == "old":
+                    started.set()
+                    await release.wait()
+                func(snapshot)
+
+            monkeypatch.setattr("ravencode.runtime.context.asyncio.to_thread", controlled_write)
+            store["key"] = "old"
+            await started.wait()
+            store["key"] = "new"
+            release.set()
+            assert store._flush_task is not None
+            await store._flush_task
+            assert json.loads(path.read_text(encoding="utf-8")) == {"key": "new"}
+
+        asyncio.run(run())
+
+    def test_concurrent_async_writes_cannot_overwrite_newer_memory(self, tmp_path, monkeypatch):
+        path = tmp_path / "memory.json"
+        store = MemoryStore(path=path)
+
+        async def run():
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def controlled_write(func, snapshot):
+                if snapshot.get("key") == "old":
+                    started.set()
+                    await release.wait()
+                func(snapshot)
+
+            monkeypatch.setattr("ravencode.runtime.context.asyncio.to_thread", controlled_write)
+            old = asyncio.create_task(store.set("key", "old"))
+            await started.wait()
+            new = asyncio.create_task(store.set("key", "new"))
+            try:
+                await asyncio.sleep(0)
+                assert store["key"] == "new"
+            finally:
+                release.set()
+                await asyncio.gather(old, new)
+            assert json.loads(path.read_text(encoding="utf-8")) == {"key": "new"}
+
+        asyncio.run(run())
+
     def test_to_dict(self):
         path = self._temp_path()
         try:

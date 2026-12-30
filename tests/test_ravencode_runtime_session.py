@@ -96,6 +96,42 @@ class TestSaveLoadDelete:
         assert await store.load("bad_permissions") is None
         assert await store.save(_fake_agent()) == active
 
+    async def test_resumed_session_retains_usage_accounting(self, tmp_path) -> None:
+        from ravencode.runtime.agent_core import AgentConfig
+
+        agent = ReActAgent(config=AgentConfig(token_cost=(2.0, 4.0)))
+        agent._record_usage({"usage": {"prompt_tokens": 1000, "completion_tokens": 500}})
+        store = SessionStore(str(tmp_path))
+        sid = await store.save(agent)
+        restored = await store.load(sid)
+        assert restored is not None
+        assert restored.usage == agent.usage
+        restored._record_usage({"usage": {"prompt_tokens": 2000, "completion_tokens": 1000}})
+        assert restored.usage == {
+            "prompt_tokens": 3000,
+            "completion_tokens": 1500,
+            "llm_calls": 2,
+            "tool_calls": 0,
+            "cost_usd": 0.012,
+        }
+
+    @pytest.mark.parametrize(
+        "bad_usage",
+        [
+            [],
+            {"prompt_tokens": True},
+            {"llm_calls": -1},
+            {"completion_tokens": 1.5},
+            {"cost_usd": float("nan")},
+        ],
+    )
+    async def test_invalid_usage_does_not_replace_active_session(self, tmp_path, bad_usage) -> None:
+        store = SessionStore(str(tmp_path))
+        active = await store.save(_fake_agent())
+        (tmp_path / "bad_usage.json").write_text(json.dumps({"config": {}, "usage": bad_usage}), encoding="utf-8")
+        assert await store.load("bad_usage") is None
+        assert await store.save(_fake_agent()) == active
+
     async def test_load_missing(self, tmp_path) -> None:
         store = SessionStore(str(tmp_path))
         assert await store.load("nope") is None
