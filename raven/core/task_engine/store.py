@@ -242,20 +242,31 @@ class TaskStore(BaseStore):
             return None
 
     @measure_latency()
-    async def update_step(self, step: TaskStep) -> None:
-        await self._execute(
-            """UPDATE task_steps SET status = ?, result = ?, error = ?,
-               started_at = ?, completed_at = ? WHERE id = ?""",
-            (
-                step.status.value,
-                json.dumps(step.result, default=str) if step.result is not None else None,
-                step.error,
-                step.started_at,
-                step.completed_at,
-                step.id,
-            ),
+    async def update_step(self, step: TaskStep, *, progress: tuple[int, float] | None = None) -> None:
+        statement = """UPDATE task_steps SET status = ?, result = ?, error = ?,
+                       started_at = ?, completed_at = ? WHERE id = ?"""
+        params = (
+            step.status.value,
+            json.dumps(step.result, default=str) if step.result is not None else None,
+            step.error,
+            step.started_at,
+            step.completed_at,
+            step.id,
         )
-        await self._commit()
+        if progress is None:
+            await self._execute(statement, params)
+            await self._commit()
+            return
+
+        # A successful step and its next-step cursor are one checkpoint.
+        # Preserve the row's status (a remote pause/cancel may have arrived).
+        db = await self._conn()
+        async with db.transaction():
+            await db.execute(statement, params)
+            await db.execute(
+                "UPDATE tasks SET current_step_index = ?, updated_at = ? WHERE id = ?",
+                (*progress, step.task_id),
+            )
 
     @measure_latency()
     async def delete_task(self, task_id: str) -> None:

@@ -115,7 +115,9 @@ class TaskRunner:
             self._running[task.id] = runner_task
             runner_task.add_done_callback(lambda _: self._cleanup(task.id))
             return task
-        except Exception:
+        except BaseException:
+            # Cancellation during the awaited save also abandons submission;
+            # no runner exists to release the acquired slot in its cleanup.
             self._sem.release()
             raise
 
@@ -332,6 +334,13 @@ class TaskRunner:
             logger.error("Task {} not found for execution", task_id)
             return
 
+        # Older releases committed step results without advancing the task's
+        # cursor. A completed step must not be replayed after a restart.
+        while (
+            task.current_step_index < len(task.steps)
+            and task.steps[task.current_step_index].status == TaskStatus.COMPLETED
+        ):
+            task.current_step_index += 1
         task.status = TaskStatus.RUNNING
         task.updated_at = time.time()
         started_at = time.time()
@@ -402,7 +411,7 @@ class TaskRunner:
                     step.completed_at = time.time()
                     task.current_step_index = i + 1
                     task.updated_at = time.time()
-                    await self._store.update_step(step)
+                    await self._store.update_step(step, progress=(task.current_step_index, task.updated_at))
 
                     logger.info("Task {} step {} completed", task_id, i + 1)
 
