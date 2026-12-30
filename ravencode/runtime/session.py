@@ -46,6 +46,7 @@ class SessionStore:
         self._storage = root.expanduser().resolve()
         self._storage.mkdir(parents=True, exist_ok=True)
         self._current_session_id: str | None = None
+        self._current_created: int | float | None = None
 
     def _path(self, session_id: str) -> Path:
         return self._storage / f"{validate_session_id(session_id)}.json"
@@ -81,12 +82,15 @@ class SessionStore:
         session_id = self._current_session_id
         state = agent.dump_state()
         state["summary"] = summary
-        state["created"] = time.time()
-        state["updated"] = time.time()
+        now = time.time()
+        created = self._current_created if self._current_created is not None else now
+        state["created"] = created
+        state["updated"] = now
         state["steps"] = agent.conversation.message_count
         p = self._path(session_id)
         data = json.dumps(state, ensure_ascii=False, indent=2)
         await asyncio.to_thread(_write_session_atomically, p, data)
+        self._current_created = created
         logger.info("Session saved: {}", session_id)
         return session_id
 
@@ -117,6 +121,10 @@ class SessionStore:
         # A failed resume must not redirect the next autosave to a missing or
         # damaged session file, or leave an invalid ID installed in the store.
         self._current_session_id = session_id
+        created = data.get("created")
+        self._current_created = (
+            created if type(created) is int or (type(created) is float and math.isfinite(created)) else None
+        )
         return agent
 
     async def delete(self, session_id: str) -> bool:
@@ -128,6 +136,9 @@ class SessionStore:
             return False
         if await asyncio.to_thread(p.is_file):
             await asyncio.to_thread(p.unlink)
+            if self._current_session_id == session_id:
+                self._current_session_id = None
+                self._current_created = None
             return True
         return False
 

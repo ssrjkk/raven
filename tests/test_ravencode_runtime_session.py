@@ -286,3 +286,33 @@ async def test_resume_metadata_write_failure_preserves_original_session(
 
     assert path.read_text(encoding="utf-8") == original
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+async def test_session_creation_time_survives_saves_and_resumes(tmp_path, monkeypatch) -> None:
+    clock = MagicMock()
+    monkeypatch.setattr(session_mod, "time", clock)
+    agent = _fake_agent()
+    store = SessionStore(tmp_path)
+    clock.time.return_value = 100.0
+    sid = await store.save(agent)
+    clock.time.return_value = 200.0
+    assert await store.save(agent) == sid
+    assert (store.list()[0]["created"], store.list()[0]["updated"]) == (100.0, 200.0)
+
+    resumed = SessionStore(tmp_path)
+    monkeypatch.setattr(ReActAgent, "load_state", MagicMock(return_value=agent))
+    clock.time.return_value = 300.0
+    assert await resumed.load(sid) is agent
+    clock.time.return_value = 400.0
+    assert await resumed.save(agent) == sid
+    assert (resumed.list()[0]["created"], resumed.list()[0]["updated"]) == (100.0, 400.0)
+
+
+async def test_autosave_after_deleting_active_session_starts_new_record(tmp_path) -> None:
+    store = SessionStore(tmp_path)
+    agent = _fake_agent()
+    old = await store.save(agent)
+    assert await store.delete(old)
+    new = await store.save(agent)
+    assert new != old
+    assert [row["id"] for row in store.list()] == [new]
