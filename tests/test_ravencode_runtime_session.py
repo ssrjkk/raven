@@ -302,9 +302,11 @@ async def test_session_creation_time_survives_saves_and_resumes(tmp_path, monkey
     resumed = SessionStore(tmp_path)
     monkeypatch.setattr(ReActAgent, "load_state", MagicMock(return_value=agent))
     clock.time.return_value = 300.0
-    assert await resumed.load(sid) is agent
+    loaded = await resumed.load(sid)
+    assert loaded is not None
+    assert loaded is agent
     clock.time.return_value = 400.0
-    assert await resumed.save(agent) == sid
+    assert await resumed.save(loaded) == sid
     assert (resumed.list()[0]["created"], resumed.list()[0]["updated"]) == (100.0, 400.0)
 
 
