@@ -58,6 +58,10 @@ def subject_role(task: Task) -> str | None:
     return role if isinstance(role, str) and role.strip() else None
 
 
+class TaskCapacityError(RuntimeError):
+    """No local execution slot is available."""
+
+
 class TaskRunner:
     MAX_CONCURRENT = 10
     SUBMIT_TIMEOUT = 60.0
@@ -91,12 +95,18 @@ class TaskRunner:
         self._in_step_loop: set[str] = set()
         """Tasks whose step loop is running: only these can be interrupted by cancelling the await."""
 
-    async def submit(self, task: Task) -> Task:
+    async def submit(self, task: Task, *, wait_for_capacity: bool = True) -> Task:
         try:
-            await asyncio.wait_for(self._sem.acquire(), timeout=self.SUBMIT_TIMEOUT)
+            if wait_for_capacity:
+                await asyncio.wait_for(self._sem.acquire(), timeout=self.SUBMIT_TIMEOUT)
+            else:
+                if self._sem.locked():
+                    raise TimeoutError
+                await self._sem.acquire()
         except TimeoutError:
-            raise RuntimeError(
-                f"No capacity for task '{task.id}' after {self.SUBMIT_TIMEOUT}s "
+            waited = f" after {self.SUBMIT_TIMEOUT}s" if wait_for_capacity else ""
+            raise TaskCapacityError(
+                f"No capacity for task '{task.id}'{waited} "
                 f"({len(self._running)}/{self.MAX_CONCURRENT} running). "
                 "Wait for a running task to complete."
             ) from None
@@ -115,7 +125,9 @@ class TaskRunner:
             self._running[task.id] = runner_task
             runner_task.add_done_callback(lambda _: self._cleanup(task.id))
             return task
-        except Exception:
+        except BaseException:
+            # Cancellation during the awaited save also abandons submission;
+            # no runner exists to release the acquired slot in its cleanup.
             self._sem.release()
             raise
 
@@ -332,6 +344,13 @@ class TaskRunner:
             logger.error("Task {} not found for execution", task_id)
             return
 
+        # Older releases committed step results without advancing the task's
+        # cursor. A completed step must not be replayed after a restart.
+        while (
+            task.current_step_index < len(task.steps)
+            and task.steps[task.current_step_index].status == TaskStatus.COMPLETED
+        ):
+            task.current_step_index += 1
         task.status = TaskStatus.RUNNING
         task.updated_at = time.time()
         started_at = time.time()
@@ -402,7 +421,7 @@ class TaskRunner:
                     step.completed_at = time.time()
                     task.current_step_index = i + 1
                     task.updated_at = time.time()
-                    await self._store.update_step(step)
+                    await self._store.update_step(step, progress=(task.current_step_index, task.updated_at))
 
                     logger.info("Task {} step {} completed", task_id, i + 1)
 

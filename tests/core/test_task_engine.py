@@ -656,3 +656,99 @@ class TestSubjectRole:
         assert subject_role(Task(goal="g")) is None
         assert subject_role(Task(goal="g", metadata={"role": 7})) is None
         assert subject_role(Task(goal="g", metadata={"role": "  "})) is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_submit_releases_capacity(store: TaskStore, registry: ToolRegistry):
+    from raven.core.task_engine.runner import TaskRunner
+
+    runner = TaskRunner(store, registry, max_concurrent=1)
+    runner.SUBMIT_TIMEOUT = 0.1
+    entered = asyncio.Event()
+
+    async def blocked_save(_task):
+        entered.set()
+        await asyncio.Event().wait()
+
+    with patch.object(store, "save_task", side_effect=blocked_save):
+        submitting = asyncio.create_task(runner.submit(Task(goal="cancel submission")))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        submitting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await submitting
+
+    followup = Task(goal="next")
+    await runner.submit(followup)
+    completed = await runner.wait(followup.id, timeout=1)
+    assert completed is not None
+    assert completed.status == TaskStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_completed_step_progress_is_durable_while_next_step_runs(store: TaskStore):
+    from raven.core.task_engine.runner import TaskRunner
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def record():
+        calls.append("first")
+        return "saved"
+
+    async def wait():
+        entered.set()
+        await release.wait()
+        return "finished"
+
+    registry = ToolRegistry()
+    registry.register(ToolSpec(name="record", description="local record", parameters={}, handler=record))
+    registry.register(ToolSpec(name="wait", description="local wait", parameters={}, handler=wait))
+    task = Task(goal="checkpoint")
+    task.steps = [
+        TaskStep(task_id=task.id, order=0, description="first", tool="record"),
+        TaskStep(task_id=task.id, order=1, description="second", tool="wait"),
+    ]
+    runner = TaskRunner(store, registry)
+    await runner.submit(task)
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        persisted = await store.load_task(task.id)
+        assert persisted is not None
+        assert persisted.current_step_index == 1
+        assert persisted.steps[0].status == TaskStatus.COMPLETED
+        assert persisted.steps[0].result == "saved"
+    finally:
+        release.set()
+        await runner.wait(task.id, timeout=2)
+    assert calls == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_resume_legacy_checkpoint_does_not_repeat_completed_step(store: TaskStore):
+    from raven.core.task_engine.runner import TaskRunner
+
+    first = AsyncMock(return_value="repeated")
+    second = AsyncMock(return_value="finished")
+    registry = ToolRegistry()
+    registry.register(ToolSpec(name="record", description="local record", parameters={}, handler=first))
+    registry.register(ToolSpec(name="finish", description="local finish", parameters={}, handler=second))
+    task = Task(goal="legacy checkpoint", status=TaskStatus.RUNNING, current_step_index=0)
+    task.steps = [
+        TaskStep(
+            task_id=task.id, order=0, description="first", tool="record", status=TaskStatus.COMPLETED, result="saved"
+        ),
+        TaskStep(task_id=task.id, order=1, description="second", tool="finish", status=TaskStatus.RUNNING),
+    ]
+    await store.save_task(task)
+    runner = TaskRunner(store, registry)
+    assert await runner.reconcile(resume=True) == [task.id]
+    recovered = await store.load_task(task.id)
+    assert recovered is not None
+    await runner.submit(recovered)
+    outcome = await runner.wait(task.id, timeout=2)
+    assert outcome is not None
+    assert outcome.status == TaskStatus.COMPLETED
+    first.assert_not_awaited()
+    second.assert_awaited_once()
+    assert outcome.steps[0].result == "saved"

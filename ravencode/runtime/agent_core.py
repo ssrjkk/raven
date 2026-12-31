@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -26,6 +27,10 @@ from ravencode.runtime.tools import (
     set_permission_checker,
     smart_truncate,
 )
+
+# Runtime-only objects cannot be restored from a JSON session file.
+_RUNTIME_CONFIG_FIELDS = frozenset({"event_emitter", "confirm_callback", "on_step", "on_message"})
+
 
 # ---------------------------------------------------------------------------
 # event system
@@ -1113,7 +1118,16 @@ class ReActAgent:
     # -----------------------------------------------------------------------
 
     def dump_state(self) -> dict[str, Any]:
-        cfg = {k: v for k, v in self.config.__dict__.items() if not callable(v) and not k.startswith("_")}
+        cfg = {
+            k: v
+            for k, v in self.config.__dict__.items()
+            if k not in _RUNTIME_CONFIG_FIELDS and not callable(v) and not k.startswith("_")
+        }
+        # Permission rules are persistent policy, not a runtime callback.
+        # Round-trip through their existing structured representation so a
+        # resumed restricted agent retains the same rules in the same order.
+        if self.config.permissions is not None:
+            cfg["permissions"] = self.config.permissions.to_dict()
         return {
             "name": self.name,
             "config": cfg,
@@ -1124,10 +1138,62 @@ class ReActAgent:
 
     @classmethod
     def load_state(cls, state: dict[str, Any], llm_provider: Any = None) -> Self:
+        # Session files are user data. Both the store and the TUI call this
+        # loader, so validate the shape before constructing a new live agent.
+        if not isinstance(state, dict):
+            raise TypeError("Expected session object")
         cfg_data = state.get("config", {})
-        cfg_data = {k: v for k, v in cfg_data.items() if not callable(v) and not k.startswith("_")}
+        if not isinstance(cfg_data, dict):
+            raise TypeError("Expected session config object")
+        messages = state.get("conversation", [])
+        if not isinstance(messages, list) or any(not isinstance(message, dict) for message in messages):
+            raise TypeError("Expected session conversation to be a list of messages")
+        name = state.get("name", "raven")
+        if not isinstance(name, str):
+            raise TypeError("Expected session name to be text")
+        cfg_data = {
+            k: v
+            for k, v in cfg_data.items()
+            if k not in _RUNTIME_CONFIG_FIELDS and not callable(v) and not k.startswith("_")
+        }
+        permissions = cfg_data.get("permissions")
+        if permissions is not None:
+            if not isinstance(permissions, list) or any(
+                not isinstance(rule, dict)
+                or not isinstance(rule.get("tool"), str)
+                or not isinstance(rule.get("action"), str)
+                or rule["action"] not in ("allow", "deny")
+                or not isinstance(rule.get("reason", ""), str)
+                for rule in permissions
+            ):
+                # Legacy repr strings cannot reconstruct the original policy.
+                # Reject them rather than silently resuming with broader access.
+                raise TypeError("Expected structured session permission rules")
+            cfg_data["permissions"] = PermissionManager.from_dict(permissions)
+        # Session accounting is persisted alongside the conversation. Only
+        # restore recognized, non-negative finite counters and cost estimates.
+        raw_usage = state.get("usage", {})
+        if not isinstance(raw_usage, dict):
+            raise TypeError("Expected session usage object")
+        restored_usage: dict[str, float] = {}
+        for key in ("prompt_tokens", "completion_tokens", "llm_calls", "tool_calls", "cost_usd"):
+            if key not in raw_usage:
+                continue
+            value = raw_usage[key]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or value < 0
+                or (
+                    isinstance(value, float)
+                    and (not math.isfinite(value) or (key != "cost_usd" and not value.is_integer()))
+                )
+            ):
+                raise TypeError(f"Invalid session usage key: {key}")
+            restored_usage[key] = value
         cfg = AgentConfig(**cfg_data)
-        conv = Conversation(messages=state.get("conversation", []))
-        agent = cls(config=cfg, conversation=conv, llm_provider=llm_provider, name=state.get("name", "raven"))
+        conv = Conversation(messages=messages)
+        agent = cls(config=cfg, conversation=conv, llm_provider=llm_provider, name=name)
+        agent._usage.update(restored_usage)
         _last_agent_var.set(agent)
         return agent

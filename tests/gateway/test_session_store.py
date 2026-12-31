@@ -250,3 +250,12 @@ class TestSessionIdValidation:
         assert reply["type"] == "error"
         assert "Invalid session id" in reply["content"]
         assert daemon.sessions == {}
+
+
+@pytest.mark.parametrize("payload", ["[]", "null", '{"id":"bad","message_count":"unknown"}'])
+def test_malformed_local_metadata_does_not_hide_valid_sessions(tmp_path: Path, payload: str) -> None:
+    store = SessionStore(tmp_path)
+    (store.directory / "bad.json").write_text(payload, encoding="utf-8")
+    store.save(make_session("good", message_count=4))
+    restored = store.load_all()
+    assert [(item.id, item.message_count) for item in restored] == [("good", 4)]

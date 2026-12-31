@@ -290,3 +290,37 @@ class TestTaskRetention:
         finally:
             await orch.stop()
         assert orch._retention_task is None
+
+
+async def test_recovery_capacity_keeps_fresh_tasks_pending(db_path, monkeypatch):
+    from raven.core.task_engine.runner import TaskRunner
+
+    monkeypatch.setattr(TaskRunner, "MAX_CONCURRENT", 1)
+    monkeypatch.setattr(TaskRunner, "SUBMIT_TIMEOUT", 0.02)
+    release = asyncio.Event()
+
+    async def hold(_self, _task_id, _cancel_event):
+        await release.wait()
+
+    monkeypatch.setattr(TaskRunner, "_execute", hold)
+    tasks = [_task_with_steps(f"fixture-{i}") for i in range(2)]
+    store = TaskStore(db_path)
+    try:
+        for task in tasks:
+            await store.save_task(task)
+    finally:
+        await store.close()
+
+    orch = await _make_orchestrator(db_path, monkeypatch)
+    await orch.start()
+    try:
+        assert orch._store is not None
+        for task in tasks:
+            loaded = await orch._store.load_task(task.id)
+            assert loaded is not None
+            assert loaded.status == TaskStatus.PENDING
+        assert orch._runner is not None
+        assert len(orch._runner._running) == 1
+    finally:
+        release.set()
+        await orch.stop()

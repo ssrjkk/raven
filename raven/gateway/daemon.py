@@ -81,19 +81,22 @@ class FlowSession:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> FlowSession | None:
+    def from_dict(cls, data: object) -> FlowSession | None:
+        if not isinstance(data, dict):
+            return None
         session_id = data.get("id")
         if not isinstance(session_id, str) or not session_id:
             return None
         try:
             validate_session_id(session_id)
-        except ValueError:
+            message_count = max(0, int(data.get("message_count", 0) or 0))
+        except (ValueError, TypeError, OverflowError):
             return None
         return cls(
             id=session_id,
             channel=str(data.get("channel", "default")),
             created_at=str(data.get("created_at", datetime.now(UTC).isoformat())),
-            message_count=max(0, int(data.get("message_count", 0) or 0)),
+            message_count=message_count,
             status=str(data.get("status", "idle")),
         )
 

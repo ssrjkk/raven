@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import math
 import os
 import re
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -25,12 +28,25 @@ def validate_session_id(session_id: str) -> str:
     return session_id
 
 
+def _write_session_atomically(path: Path, text: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.stem}-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        Path(tmp_name).replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(tmp_name).unlink()
+        raise
+
+
 class SessionStore:
     def __init__(self, storage_dir: str | Path | None = None) -> None:
         root = Path(storage_dir) if storage_dir else data_path("sessions")
         self._storage = root.expanduser().resolve()
         self._storage.mkdir(parents=True, exist_ok=True)
         self._current_session_id: str | None = None
+        self._current_created: int | float | None = None
 
     def _path(self, session_id: str) -> Path:
         return self._storage / f"{validate_session_id(session_id)}.json"
@@ -40,16 +56,23 @@ class SessionStore:
         for f in self._storage.glob("*.json"):
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    continue
+                updated = data.get("updated", 0)
+                if not isinstance(updated, (int, float)) or isinstance(updated, bool):
+                    continue
+                if isinstance(updated, float) and not math.isfinite(updated):
+                    continue
                 sessions.append(
                     {
                         "id": f.stem,
                         "created": data.get("created", 0),
-                        "updated": data.get("updated", 0),
+                        "updated": updated,
                         "summary": data.get("summary", ""),
                         "steps": data.get("steps", 0),
                     }
                 )
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, UnicodeError, OSError):
                 continue
         return sorted(sessions, key=lambda s: s["updated"], reverse=True)
 
@@ -59,19 +82,19 @@ class SessionStore:
         session_id = self._current_session_id
         state = agent.dump_state()
         state["summary"] = summary
-        state["created"] = time.time()
-        state["updated"] = time.time()
+        now = time.time()
+        created = self._current_created if self._current_created is not None else now
+        state["created"] = created
+        state["updated"] = now
         state["steps"] = agent.conversation.message_count
         p = self._path(session_id)
         data = json.dumps(state, ensure_ascii=False, indent=2)
-        tmp = p.with_suffix(".tmp")
-        await asyncio.to_thread(tmp.write_text, data, encoding="utf-8")
-        await asyncio.to_thread(os.replace, tmp, p)
+        await asyncio.to_thread(_write_session_atomically, p, data)
+        self._current_created = created
         logger.info("Session saved: {}", session_id)
         return session_id
 
     async def load(self, session_id: str) -> ReActAgent | None:
-        self._current_session_id = session_id
         try:
             p = self._path(session_id)
         except ValueError as exc:
@@ -82,12 +105,26 @@ class SessionStore:
             return None
         try:
             data = json.loads(await asyncio.to_thread(p.read_text, encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
+            if not isinstance(data, dict):
+                raise TypeError("Expected session object")
+            agent = ReActAgent.load_state(data)
+        except (ValueError, TypeError, AttributeError, OSError) as exc:
             logger.error("Failed to load session {}: {}", session_id, exc)
             return None
-        agent = ReActAgent.load_state(data)
         data["updated"] = time.time()
-        await asyncio.to_thread(p.write_text, json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            await asyncio.to_thread(_write_session_atomically, p, json.dumps(data, ensure_ascii=False, indent=2))
+        except OSError as exc:
+            # A metadata touch is not required to read a valid saved session.
+            # Preserve its previous revision if the filesystem cannot commit.
+            logger.warning("Could not refresh session metadata {}: {}", session_id, exc)
+        # A failed resume must not redirect the next autosave to a missing or
+        # damaged session file, or leave an invalid ID installed in the store.
+        self._current_session_id = session_id
+        created = data.get("created")
+        self._current_created = (
+            created if type(created) is int or (type(created) is float and math.isfinite(created)) else None
+        )
         return agent
 
     async def delete(self, session_id: str) -> bool:
@@ -99,6 +136,9 @@ class SessionStore:
             return False
         if await asyncio.to_thread(p.is_file):
             await asyncio.to_thread(p.unlink)
+            if self._current_session_id == session_id:
+                self._current_session_id = None
+                self._current_created = None
             return True
         return False
 

@@ -106,10 +106,15 @@ def session_list(sessions_dir: str) -> None:
     for f in files:
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
-            name = data.get("name", "") or data.get("config", {}).get("name", "")
+            if not isinstance(data, dict):
+                raise TypeError("Expected session object")
+            config = data.get("config", {})
+            if not isinstance(config, dict):
+                raise TypeError("Expected session config object")
+            name = data.get("name", "") or config.get("name", "")
             steps = data.get("steps", 0)
             click.echo(f"  {f.stem}  ({steps} steps)  {name}")
-        except (json.JSONDecodeError, OSError):
+        except (TypeError, ValueError, OSError):
             click.echo(f"  {f.stem}  (corrupt)")
 
 
